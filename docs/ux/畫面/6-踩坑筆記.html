@@ -1,0 +1,74 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>6-踩坑筆記</title><style>
+body{margin:0;background:#F8F6EF}
+a{color:#36563C}a:hover{color:#263A2C}
+a:focus-visible,button:focus-visible{outline:3px solid #8F6200;outline-offset:3px}
+</style></head><body>
+
+<div style="font-family:'Noto Sans TC',system-ui,sans-serif;color:#26282A;background:#F8F6EF;font-size:17px;line-height:1.75">
+<header style="background:#fff;border-top:6px solid #36563C;border-bottom:1px solid #DAD5C6">
+<div style="max-width:1120px;margin:0 auto;padding:14px 24px;display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center">
+<div style="display:flex;gap:12px;align-items:center;margin-right:auto"><span aria-hidden="true" style="display:inline-flex;flex:0 0 auto;width:40px;height:40px;box-sizing:border-box;align-items:center;justify-content:center;background:#B73A22;color:#fff;border-radius:4px;box-shadow:inset 0 0 0 2px #B73A22,inset 0 0 0 3px #fff;font:900 21px/1.08 'Noto Serif TC',serif;writing-mode:vertical-rl;">學</span><strong style="font-family:'Noto Serif TC',serif;font-size:20px;font-weight:900;color:#263A2C">LangChain Agent 入門課</strong></div>
+<a href="#" style="padding:8px 0">課程</a>
+<a href="#" style="padding:8px 0">綜合測驗</a>
+<a href="#" style="padding:8px 0;font-weight:700">踩坑筆記</a>
+</div>
+</header>
+<main style="max-width:1120px;margin:0 auto;padding:44px 24px 56px">
+<h1 style="font-family:'Noto Serif TC',serif;margin:0 0 6px;font-size:38px;line-height:1.35;font-weight:900;color:#263A2C">踩坑筆記</h1>
+<p style="margin:0 0 24px;max-width:40em">這些問題都真的發生過。先看當時的畫面，想想你會怎麼查，再打開答案。</p>
+<div role="group" aria-label="篩選" style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:28px">
+
+<button type="button" aria-pressed="true" style="font:inherit;font-weight:700;min-height:44px;padding:6px 20px;border-radius:3px;border:2px solid #36563C;background:#36563C;color:#fff;cursor:pointer">全部</button>
+
+<button type="button" aria-pressed="false" style="font:inherit;font-weight:700;min-height:44px;padding:6px 20px;border-radius:3px;border:2px solid #36563C;background:#fff;color:#36563C;cursor:pointer">環境</button>
+
+<button type="button" aria-pressed="false" style="font:inherit;font-weight:700;min-height:44px;padding:6px 20px;border-radius:3px;border:2px solid #36563C;background:#fff;color:#36563C;cursor:pointer">程式</button>
+
+<button type="button" aria-pressed="false" style="font:inherit;font-weight:700;min-height:44px;padding:6px 20px;border-radius:3px;border:2px solid #36563C;background:#fff;color:#36563C;cursor:pointer">部署</button>
+
+</div>
+<div style="display:flex;flex-direction:column;gap:16px">
+
+<article style="background:#fff;border:1px solid #DAD5C6;border-radius:4px;padding:22px 26px">
+<div style="font-size:15px;color:#55574F">部署到 Cloudflare　2026-12-23</div>
+<h2 style="font-family:'Noto Serif TC',serif;margin:0 0 10px;font-size:22px;line-height:1.45;color:#263A2C">正式網站好好的，開 PR 的預覽卻失敗</h2>
+<pre style="margin:0 0 14px;padding:14px 18px;border-radius:3px;background:#292C2B;color:#F3F0E4;white-space:pre-wrap;overflow-wrap:anywhere;font:400 14.5px/1.7 'IBM Plex Mono','Noto Sans TC',monospace">Your Wrangler configuration is missing a previews block to run this command</pre>
+<button type="button" aria-expanded="true" style="font:inherit;font-weight:700;min-height:44px;padding:6px 20px;border-radius:3px;border:2px solid #36563C;background:#fff;color:#36563C;cursor:pointer">收起解決過程</button>
+
+<div style="display:flex;flex-wrap:wrap;gap:18px 36px;margin-top:20px">
+<div style="flex:1 1 280px"><h3 style="margin:0 0 2px;font-size:17px">怎麼查</h3><p style="margin:0">紀錄很長，大多是安裝過程。直接搜尋 ERROR，再確認上方的分支名稱，才不會看到別次的紀錄。</p></div>
+<div style="flex:1 1 280px"><h3 style="margin:0 0 2px;font-size:17px">真正的原因</h3><p style="margin:0">正式網站執行 wrangler deploy，預覽執行 wrangler preview。兩個指令檢查的設定不一樣。</p></div>
+<div style="flex:1 1 280px"><h3 style="margin:0 0 2px;font-size:17px">怎麼修</h3><p style="margin:0">在 wrangler.jsonc 加上 "previews": {}，空的就可以。</p></div>
+<div style="flex:1 1 280px"><h3 style="margin:0 0 2px;font-size:17px">下次怎麼避免</h3><p style="margin:0">建立專案時，先開一個只改一行字的 PR，確認預覽會動，再開始寫內容。</p></div>
+</div>
+
+</article>
+
+<article style="background:#fff;border:1px solid #DAD5C6;border-radius:4px;padding:22px 26px">
+<div style="font-size:15px;color:#55574F">部署到 Cloudflare　2026-12-23</div>
+<h2 style="font-family:'Noto Serif TC',serif;margin:0 0 10px;font-size:22px;line-height:1.45;color:#263A2C">網址打得開，卻只有 Hello world</h2>
+<pre style="margin:0 0 14px;padding:14px 18px;border-radius:3px;background:#292C2B;color:#F3F0E4;white-space:pre-wrap;overflow-wrap:anywhere;font:400 14.5px/1.7 'IBM Plex Mono','Noto Sans TC',monospace">Hello world</pre>
+<button type="button" aria-expanded="false" style="font:inherit;font-weight:700;min-height:44px;padding:6px 20px;border-radius:3px;border:2px solid #36563C;background:#fff;color:#36563C;cursor:pointer">看解決過程</button>
+
+</article>
+
+<article style="background:#fff;border:1px solid #DAD5C6;border-radius:4px;padding:22px 26px">
+<div style="font-size:15px;color:#55574F">第 4 章：系統角色</div>
+<h2 style="font-family:'Noto Serif TC',serif;margin:0 0 10px;font-size:22px;line-height:1.45;color:#263A2C">少匯入，或匯入的位置寫錯</h2>
+<pre style="margin:0 0 14px;padding:14px 18px;border-radius:3px;background:#292C2B;color:#F3F0E4;white-space:pre-wrap;overflow-wrap:anywhere;font:400 14.5px/1.7 'IBM Plex Mono','Noto Sans TC',monospace">NameError: name 'SystemMessage' is not defined</pre>
+<button type="button" aria-expanded="false" style="font:inherit;font-weight:700;min-height:44px;padding:6px 20px;border-radius:3px;border:2px solid #36563C;background:#fff;color:#36563C;cursor:pointer">看解決過程</button>
+
+</article>
+
+<article style="background:#fff;border:1px solid #DAD5C6;border-radius:4px;padding:22px 26px">
+<div style="font-size:15px;color:#55574F">第 3 章：第一次呼叫模型</div>
+<h2 style="font-family:'Noto Serif TC',serif;margin:0 0 10px;font-size:22px;line-height:1.45;color:#263A2C">明明建了 .env，程式卻讀不到金鑰</h2>
+<pre style="margin:0 0 14px;padding:14px 18px;border-radius:3px;background:#292C2B;color:#F3F0E4;white-space:pre-wrap;overflow-wrap:anywhere;font:400 14.5px/1.7 'IBM Plex Mono','Noto Sans TC',monospace">.env.txt</pre>
+<button type="button" aria-expanded="false" style="font:inherit;font-weight:700;min-height:44px;padding:6px 20px;border-radius:3px;border:2px solid #36563C;background:#fff;color:#36563C;cursor:pointer">看解決過程</button>
+
+</article>
+
+</div>
+</main>
+</div>
+</body></html>

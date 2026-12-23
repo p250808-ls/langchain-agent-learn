@@ -1,0 +1,66 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>3-測驗-還沒解決</title><style>
+body{margin:0;background:#F8F6EF}
+a{color:#36563C}a:hover{color:#263A2C}
+a:focus-visible,button:focus-visible{outline:3px solid #8F6200;outline-offset:3px}
+</style></head><body>
+
+<div style="font-family:'Noto Sans TC',system-ui,sans-serif;color:#26282A;background:#F8F6EF;font-size:17px;line-height:1.75">
+<header style="background:#fff;border-top:6px solid #36563C;border-bottom:1px solid #DAD5C6">
+<div style="max-width:1120px;margin:0 auto;padding:14px 24px;display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center">
+<div style="display:flex;gap:12px;align-items:center;margin-right:auto"><span aria-hidden="true" style="display:inline-flex;flex:0 0 auto;width:40px;height:40px;box-sizing:border-box;align-items:center;justify-content:center;background:#B73A22;color:#fff;border-radius:4px;box-shadow:inset 0 0 0 2px #B73A22,inset 0 0 0 3px #fff;font:900 21px/1.08 'Noto Serif TC',serif;writing-mode:vertical-rl;">學</span><strong style="font-family:'Noto Serif TC',serif;font-size:20px;font-weight:900;color:#263A2C">LangChain Agent 入門課</strong></div>
+<a href="#" style="padding:8px 0;font-weight:700">課程</a>
+<a href="#" style="padding:8px 0">綜合測驗</a>
+<a href="#" style="padding:8px 0">踩坑筆記</a>
+</div>
+</header>
+<main style="max-width:800px;margin:0 auto;padding:36px 24px 56px">
+<a href="#" style="display:inline-block;padding:8px 0">回到第 6 章：建立 Agent</a>
+<div style="display:flex;gap:8px;margin:18px 0 6px">
+
+<button type="button" aria-label="第 1 題" aria-current="step" style="flex:1;min-height:46px;font:700 18px 'Noto Serif TC',serif;border-radius:3px;border:2px solid #8F6200;background:#fff;color:#26282A;cursor:pointer">一</button>
+
+<button type="button" aria-label="第 2 題" aria-current="false" style="flex:1;min-height:46px;font:700 18px 'Noto Serif TC',serif;border-radius:3px;border:2px solid #8F8B7C;background:#fff;color:#26282A;cursor:pointer">二</button>
+
+<button type="button" aria-label="第 3 題" aria-current="false" style="flex:1;min-height:46px;font:700 18px 'Noto Serif TC',serif;border-radius:3px;border:2px solid #8F8B7C;background:#fff;color:#26282A;cursor:pointer">三</button>
+
+<button type="button" aria-label="第 4 題" aria-current="false" style="flex:1;min-height:46px;font:700 18px 'Noto Serif TC',serif;border-radius:3px;border:2px solid #8F8B7C;background:#fff;color:#26282A;cursor:pointer">四</button>
+
+<button type="button" aria-label="第 5 題" aria-current="false" style="flex:1;min-height:46px;font:700 18px 'Noto Serif TC',serif;border-radius:3px;border:2px solid #8F8B7C;background:#fff;color:#26282A;cursor:pointer">五</button>
+
+</div>
+
+<div style="color:#55574F;margin-bottom:22px">第 1 題，共 5 題</div>
+<h1 style="font-family:'Noto Serif TC',serif;margin:0 0 8px;font-size:28px;line-height:1.45;font-weight:900;color:#263A2C;text-wrap:balance">客服小幫手一執行就出錯</h1>
+<p style="margin:0 0 18px">同事把原本呼叫模型的程式改成呼叫 Agent，結果馬上出現錯誤。他只把 model 換成 agent，其他都沒動。</p>
+
+<pre style="margin:0 0 22px;padding:20px 22px;border-radius:4px;background:#292C2B;color:#F3F0E4;overflow-x:auto;font:400 15px/1.75 'IBM Plex Mono','Noto Sans TC',monospace">agent = create_agent(model)
+response = agent.invoke("商品七天內可以退貨嗎？")</pre>
+
+<h2 style="font-family:'Noto Serif TC',serif;margin:0 0 12px;font-size:19px">你會怎麼改第二行？</h2>
+<div style="display:flex;flex-direction:column;gap:10px">
+
+<button type="button" aria-pressed="true" style="display:flex;gap:14px;align-items:baseline;text-align:left;font:inherit;min-height:52px;padding:12px 18px;border-radius:3px;border:2px solid #8F6200;background:#FBF1DA;color:#26282A;cursor:pointer"><span style="font:600 16px 'IBM Plex Mono',monospace;color:#36563C">A</span><span style="min-width:0;overflow-wrap:anywhere;font-family:'IBM Plex Mono','Noto Sans TC',monospace;font-size:15px">agent.invoke(["商品七天內可以退貨嗎？"])</span></button>
+
+<button type="button" aria-pressed="false" style="display:flex;gap:14px;align-items:baseline;text-align:left;font:inherit;min-height:52px;padding:12px 18px;border-radius:3px;border:2px solid #C9C3B0;background:#fff;color:#26282A;cursor:pointer"><span style="font:600 16px 'IBM Plex Mono',monospace;color:#36563C">B</span><span style="min-width:0;overflow-wrap:anywhere;font-family:'IBM Plex Mono','Noto Sans TC',monospace;font-size:15px">agent.invoke({"messages": [HumanMessage(content="商品七天內可以退貨嗎？")]})</span></button>
+
+<button type="button" aria-pressed="false" style="display:flex;gap:14px;align-items:baseline;text-align:left;font:inherit;min-height:52px;padding:12px 18px;border-radius:3px;border:2px solid #C9C3B0;background:#fff;color:#26282A;cursor:pointer"><span style="font:600 16px 'IBM Plex Mono',monospace;color:#36563C">C</span><span style="min-width:0;overflow-wrap:anywhere;font-family:'IBM Plex Mono','Noto Sans TC',monospace;font-size:15px">agent.stream("商品七天內可以退貨嗎？")</span></button>
+
+<button type="button" aria-pressed="false" style="display:flex;gap:14px;align-items:baseline;text-align:left;font:inherit;min-height:52px;padding:12px 18px;border-radius:3px;border:2px solid #C9C3B0;background:#fff;color:#26282A;cursor:pointer"><span style="font:600 16px 'IBM Plex Mono',monospace;color:#36563C">D</span><span style="min-width:0;overflow-wrap:anywhere;font-family:'IBM Plex Mono','Noto Sans TC',monospace;font-size:15px">agent.invoke(question="商品七天內可以退貨嗎？")</span></button>
+
+</div>
+<div aria-live="polite">
+
+
+<div style="margin-top:18px;background:#FBF1DA;border-radius:3px;padding:16px 20px"><strong style="color:#7A5200">△ 還沒解決，再試一次</strong><p style="margin:2px 0 0">外層還是列表。Agent 要的是字典，裡面有 messages 這個名稱。</p></div>
+
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin-top:24px">
+<button type="button" style="font:inherit;font-weight:700;min-height:50px;padding:10px 28px;border:0;border-radius:3px;background:#36563C;color:#fff;cursor:pointer">用這個方法試試</button>
+
+<span style="color:#55574F"></span>
+</div>
+
+
+</main>
+</div>
+</body></html>
