@@ -1,0 +1,7 @@
+# Cloudflare 照這個檔案替每一頁加上防護設定（規則見 docs/網站規格.md、specs/資安.feature）
+# 只能載入自己網站的程式、樣式、圖片和字體；不能連到外部，也不能被別的網站嵌入
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY

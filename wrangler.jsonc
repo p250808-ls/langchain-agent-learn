@@ -1,0 +1,14 @@
+// Cloudflare Workers 設定：只放靜態檔案，沒有後端程式，也不需要金鑰。
+// name 必須和 Cloudflare 後台的 Worker 名稱一樣，否則部署會失敗。
+{
+  "name": "langchain-agent-learn",
+  "compatibility_date": "2026-12-23",
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "404-page"
+  },
+  // 每個 PR 都有預覽網址（後台也要開啟預覽建置）
+  "preview_urls": true,
+  // PR 的預覽執行 wrangler preview，一定要有這個區塊；空的就可以
+  "previews": {}
+}
