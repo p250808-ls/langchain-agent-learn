@@ -67,7 +67,8 @@ jobs:
         run: |
           version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('security-accept.toml','rb'))['semgrep']['version'])")
           uvx --from "semgrep==$version" semgrep scan --config p/javascript --config p/xss \
-            --severity ERROR --metrics off --json --output semgrep.json .
+            --config r/html.security --config r/javascript.browser.security \
+            --severity ERROR --severity WARNING --metrics off --json --output semgrep.json .
 
       - name: 保存結果給資安檢查
         if: always()

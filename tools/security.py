@@ -26,6 +26,7 @@ PASSED, FAILED, INCOMPLETE, NOT_STARTED = "passed", "failed", "incomplete", "not
 MARK = {PASSED: "✅", FAILED: "❌", INCOMPLETE: "❌", NOT_STARTED: "⏸️"}
 ENV_FILE = re.compile(r"(^|/)\.env(\.[^/]+)?$")
 ENV_EXAMPLES = re.compile(r"\.(example|sample|template)$")
+WEB_FILES = ("*.html", "*.htm", "*.js", "*.mjs", "*.cjs")    # Semgrep 一定要檢查到的檔案
 
 
 def load(path: str):
@@ -132,12 +133,19 @@ def semgrep(path: str) -> dict:
         "risk": "網頁可能被塞進別人的程式（例如偷看進度或冒充網站）",
         "fix": "請 AI 說明並修正；是誤報的話由你決定，只排除那一行並寫原因",
     } for r in data["results"]]
-    scanned = len(data.get("paths", {}).get("scanned", []))
+    # Semgrep 不會說它跳過了哪些檔案，所以拿 git 裡的網頁檔逐一比對；少一個就算沒跑完
+    web = git_lines("ls-files", *WEB_FILES)
+    if web is None:
+        return check(name, tool, INCOMPLETE, "**拿不到網頁檔的清單**：不知道有沒有漏掉，算沒通過", findings)
+    scanned = {p.replace("\\", "/").removeprefix("./") for p in data.get("paths", {}).get("scanned", [])}
+    missed = [p for p in web if p not in scanned]
+    if missed:
+        files = "、".join(f"`{p}`" for p in missed)
+        return check(name, tool, INCOMPLETE, f"**有 {len(missed)} 個網頁檔沒檢查到**：{files}，算沒通過", findings)
     if findings:
-        return check(name, tool, FAILED, f"發現 {len(findings)} 個錯誤等級的問題", findings)
-    if scanned == 0:
-        return check(name, tool, PASSED, "還沒有網頁或 JavaScript 檔案可以檢查（檢查已放好，有網頁後會自動檢查）")
-    return check(name, tool, PASSED, f"檢查了 {scanned} 個檔案，沒有錯誤等級的問題")
+        return check(name, tool, FAILED, f"發現 {len(findings)} 個警告等級以上的問題", findings)
+    return check(name, tool, PASSED,
+                 f"檢查了 {len(scanned)} 個檔案，其中網頁和 JavaScript {len(web)} 個，沒有警告等級以上的問題")
 
 
 def short(text: str | None, limit: int = 120) -> str:
