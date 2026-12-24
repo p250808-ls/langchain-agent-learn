@@ -2,6 +2,8 @@
 
 從第一次呼叫模型，做到會看圖的 Agent。7 章教材、35 題章節測驗、3 題綜合測驗，範例以 Claude 為主，也示範換成 DeepSeek。
 
+網站（製作中）：<https://langchain-agent-learn.p250808.workers.dev>
+
 | 想看什麼 | 檔案 |
 | --- | --- |
 | 網站要做什麼 | `docs/網站規格.md` |
