@@ -3,22 +3,97 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>網站製作中｜LangChain Agent 入門課</title>
+<title>LangChain Agent 入門課</title>
+<link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/site.css">
+<script type="module" src="/js/app.js"></script>
 </head>
 <body>
 <header class="header">
-<div class="wrap"><a href="/"><span class="seal seal-logo" aria-hidden="true">學</span>LangChain Agent 入門課</a></div>
-</header>
-<main class="wrap hero">
-<div class="hero-text">
-<h1>網站製作中</h1>
-<p>這裡會有 7 章教材和測驗，帶你在自己的電腦上，從第一次呼叫模型，做到會看圖的 Agent。</p>
-<p class="muted">適合會一點 Python、沒做過 Agent 的人。</p>
+<div class="wrap">
+<a class="brand" href="/"><span class="seal seal-logo" aria-hidden="true">學</span>LangChain Agent 入門課</a>
+<nav aria-label="網站">
+<a href="/" class="here">課程</a>
+<a href="/final/">綜合測驗</a>
+<a href="/notes/">踩坑筆記</a>
+</nav>
 </div>
-<div class="wave" aria-hidden="true">
+</header>
+<main class="wrap home">
+<noscript><p class="notice">這個網站需要開啟 JavaScript，才能換步驟和作答。</p></noscript>
+<p class="notice" id="no-save" role="status" hidden>這個瀏覽器無法記住進度</p>
+<div class="hero">
+<div class="hero-text">
+<h1>從第一次呼叫模型，做到會看圖的 Agent</h1>
+<p>跟著 7 章在自己的電腦上寫程式。範例以 Claude 為主，也示範怎麼換成 DeepSeek。</p>
+<div class="actions"><a class="button main-button" id="start" href="/ch1/">開始第 1 章</a>
+<span class="muted" id="start-note">需要一台電腦和 Python</span></div>
+</div>
+<div class="wave">
 <p class="scroll">一章一步慢慢來</p>
-<span class="seal seal-motto">學而<br>時習</span>
+<div class="demo">
+<span class="seal seal-motto" aria-hidden="true">學而<br>時習</span>
+<p>學完第 6 章，你會寫出這段</p>
+<pre>agent = create_agent(model)
+
+response = agent.invoke({&quot;messages&quot;: messages})
+print(response[&quot;messages&quot;][-1].content)</pre>
+</div>
+</div>
+</div>
+<div class="heading"><h2>課程章節</h2><span class="muted">每章先實作，再用 5 題測驗確認</span></div>
+<div class="rows">
+<a class="row" href="/ch1/" data-chapter="1">
+<span class="row-number">一</span>
+<span class="row-name">認識 Agent 與 LangChain</span>
+<span class="row-about">分得出模型、框架和 Agent 各做什麼</span>
+<span class="status"><span class="status-seal" hidden><span class="seal seal-done" aria-hidden="true">完</span></span><span class="status-text">還沒開始</span></span>
+</a>
+<a class="row" href="/ch2/" data-chapter="2">
+<span class="row-number">二</span>
+<span class="row-name">建置開發環境</span>
+<span class="row-about">建好虛擬環境，裝好套件，打開 Notebook</span>
+<span class="status"><span class="status-seal" hidden><span class="seal seal-done" aria-hidden="true">完</span></span><span class="status-text">還沒開始</span></span>
+</a>
+<a class="row" href="/ch3/" data-chapter="3">
+<span class="row-number">三</span>
+<span class="row-name">第一次呼叫模型</span>
+<span class="row-about">安全放好金鑰，拿到第一個回答</span>
+<span class="status"><span class="status-seal" hidden><span class="seal seal-done" aria-hidden="true">完</span></span><span class="status-text">還沒開始</span></span>
+</a>
+<a class="row" href="/ch4/" data-chapter="4">
+<span class="row-number">四</span>
+<span class="row-name">系統角色</span>
+<span class="row-about">讓回答照你要的身分、規則和格式</span>
+<span class="status"><span class="status-seal" hidden><span class="seal seal-done" aria-hidden="true">完</span></span><span class="status-text">還沒開始</span></span>
+</a>
+<a class="row" href="/ch5/" data-chapter="5">
+<span class="row-number">五</span>
+<span class="row-name">串流輸出</span>
+<span class="row-about">讓文字一段一段出現，並保存完整的回答</span>
+<span class="status"><span class="status-seal" hidden><span class="seal seal-done" aria-hidden="true">完</span></span><span class="status-text">還沒開始</span></span>
+</a>
+<a class="row" href="/ch6/" data-chapter="6">
+<span class="row-number">六</span>
+<span class="row-name">建立 Agent</span>
+<span class="row-about">用正確格式呼叫 Agent、取出回答</span>
+<span class="status"><span class="status-seal" hidden><span class="seal seal-done" aria-hidden="true">完</span></span><span class="status-text">還沒開始</span></span>
+</a>
+<a class="row" href="/ch7/" data-chapter="7">
+<span class="row-number">七</span>
+<span class="row-name">讓 Agent 看圖</span>
+<span class="row-about">分析網路圖片和電腦裡的圖片</span>
+<span class="status"><span class="status-seal" hidden><span class="seal seal-done" aria-hidden="true">完</span></span><span class="status-text">還沒開始</span></span>
+</a>
+<a class="row row-final" href="/final/">
+<span class="row-name">綜合測驗</span>
+<span class="row-about">3 個真實工作情境，把前面學的合起來解決問題</span>
+<span class="status">隨時可以先試</span>
+</a>
+</div>
+<div class="notes">
+<div><h2>踩坑筆記</h2><p>做這個網站時真的遇到的問題，寫下怎麼查、怎麼修、怎麼避免。</p></div>
+<a class="button button-light" href="/notes/">看踩坑筆記</a>
 </div>
 </main>
 <footer>
