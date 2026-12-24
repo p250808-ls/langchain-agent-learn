@@ -1,0 +1,155 @@
+"""測試鎖（.claude/hooks/test_lock.py）的測試：解鎖只開放使用者寫出的檔案，平常的查詢不可以誤擋。
+
+全部在暫存資料夾的假專案裡進行，不會碰到真的 tests/。
+"""
+import importlib.util
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+HOOKS = next(p / ".claude/hooks" for p in Path(__file__).resolve().parents
+             if (p / ".claude/hooks/test_lock.py").is_file())
+
+
+@pytest.fixture
+def project(tmp_path, capsys, monkeypatch):
+    monkeypatch.syspath_prepend(str(HOOKS))
+    spec = importlib.util.spec_from_file_location("test_lock", HOOKS / "test_lock.py")
+    lock = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lock)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    for name in ("tests/test_a.py", "tests/test_b.py", "tests/web/test_c.py", "app/a.py"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n", encoding="utf-8")
+
+    class Project:
+        root = tmp_path
+
+        def send(self, event):
+            data = json.dumps({"cwd": str(tmp_path), "session_id": "s1", **event}).encode("utf-8")
+            monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+            capsys.readouterr()
+            lock.main()
+            printed = capsys.readouterr().out.strip()
+            return json.loads(printed) if printed else {}
+
+        def ask(self, tool, **data):
+            hook = self.send({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": data}).get(
+                "hookSpecificOutput", {})
+            answer = {None: "放行", "ask": "問人", "deny": "擋下"}[hook.get("permissionDecision")]
+            return answer, hook.get("permissionDecisionReason", "")
+
+        def edit(self, name):
+            return self.ask("Edit", file_path=str(tmp_path / name), old_string="x", new_string="y")
+
+        def bash(self, command):
+            return self.ask("Bash", command=command)
+
+        def say(self, prompt):
+            return self.send({"hook_event_name": "UserPromptSubmit", "prompt": prompt}).get("systemMessage", "")
+
+        def end_turn(self):
+            return self.send({"hook_event_name": "Stop"}).get("systemMessage", "")
+
+    made = Project()
+    made.end_turn()                          # 第一次執行：記下 tests/ 目前的樣子
+    return made
+
+
+# ---- 解鎖只開放寫出的檔案 ----
+
+@pytest.mark.parametrize("prompt", [
+    "#解鎖測試 tests/test_a.py",
+    "#解鎖測試 test_a.py",
+    "#解鎖測試 tests\\test_a.py，請修正",
+    "#同意關卡 #解鎖測試 tests/test_a.py",
+])
+def test_解鎖只開放寫出的檔案_其他檔案要問人(project, prompt):
+    project.say(prompt)
+    assert project.edit("tests/test_a.py")[0] == "放行"
+    answer, reason = project.edit("tests/test_b.py")
+    assert answer == "問人"
+    assert "test_b.py" in reason
+    assert project.edit("tests/test_new.py")[0] == "問人"
+
+
+def test_可以解鎖還不存在的新檔案(project):
+    project.say("#解鎖測試 tests/test_新的.py")
+    assert project.edit("tests/test_新的.py")[0] == "放行"
+
+
+def test_解鎖沒寫檔名_每個檔案都要問人(project):
+    project.say("#解鎖測試")
+    assert project.edit("tests/test_a.py")[0] == "問人"
+
+
+def test_貼上的檔名不算(project):
+    project.say('#解鎖測試 tests/test_a.py <pasted_content id="1">tests/test_b.py</pasted_content id="1">')
+    assert project.edit("tests/test_b.py")[0] == "問人"
+
+
+def test_解鎖以後_用指令改其他測試檔_也要問人(project):
+    project.say("#解鎖測試 tests/test_a.py")
+    assert project.bash("sed -i s/x/y/ tests/test_a.py")[0] == "放行"
+    assert project.bash("sed -i s/x/y/ tests/test_b.py")[0] == "問人"
+    assert project.bash("rm -rf tests/web")[0] == "問人"
+
+
+def test_這一輪結束就鎖回(project):
+    project.say("#解鎖測試 tests/test_a.py")
+    assert "鎖回" in project.end_turn()
+    assert project.edit("tests/test_a.py")[0] == "擋下"
+
+
+def test_自己放一個解鎖檔_不算解鎖(project):
+    folder = project.root / ".claude/test-lock"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "unlocked").write_text("2026-01-01T00:00:00", encoding="utf-8")
+    assert project.edit("tests/test_a.py")[0] == "擋下"
+
+
+# ---- 沒解鎖時，改 tests/ 的動作要擋下 ----
+
+@pytest.mark.parametrize("command", [
+    "sed -i s/x/y/ tests/test_a.py",
+    "echo x > tests/test_a.py",
+    "cat > tests/new.py <<'EOF'\nx\nEOF",
+    "rm -rf tests",
+    "cd tests && rm test_a.py",
+    "git restore tests/test_a.py",
+    "python - <<'EOF'\nfrom pathlib import Path\nPath('tests/test_a.py').write_text('')\nEOF",
+])
+def test_沒解鎖_改測試的指令要擋下(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "擋下", reason
+
+
+@pytest.mark.parametrize("tool", ["Monitor", "mcp__terminal__run_in_terminal"])
+def test_沒解鎖_其他能執行指令的工具也擋下(project, tool):
+    assert project.ask(tool, command="echo x > tests/test_a.py")[0] == "擋下"
+
+
+# ---- 唯讀的查詢不可以誤擋 ----
+
+@pytest.mark.parametrize("command", [
+    "grep -rn 'write_text' tests/",
+    "grep -n 'rm ' tests/test_a.py",
+    "cp tests/test_a.py copy.py",
+    "cat tests/test_a.py > copy.txt",
+    "python - <<'EOF'\nimport json\nfor x in open('log.jsonl'):\n    if 'tests/web' in x and len(x) > 5:\n"
+    "        print(x.replace('a', 'b'), 'write copy rm')\nEOF",
+    "git commit -q -F - <<'EOF'\n新增 tests/test_a.py，不再 rm 檔案\n\nBy: x <noreply@anthropic.com>\nEOF",
+    "rm copy.txt; uv run --group dev pytest tests/test_a.py",
+])
+def test_沒解鎖_唯讀查詢不可以誤擋(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+def test_測試鎖看不懂動作_不可以放行(project):
+    out = project.send({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": 5}})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"

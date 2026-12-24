@@ -22,7 +22,12 @@ LangChain Agent 入門課：給會一點 Python、沒做過 Agent 的人自學�
    - 認為規格有錯或互相矛盾：停下來，用白話指出是哪兩個場景、為什麼，由使用者決定。
 2. 不可以削弱自動關卡：不可以降低覆蓋率門檻、跳過或刪除測試、拿掉 CI 的檢查步驟、修改 `.claude/` 或這個檔案。
    真的過不了，說明原因，由使用者決定。
-3. 改這些檔案時會跳出確認視窗；這是預期的，不要想辦法繞過（例如換別的指令改檔案）。
+3. 改這些檔案一律用編輯工具（Edit、Write），會跳出確認視窗讓使用者看到修改內容；用指令改會直接擋下。
+   這是預期的，不要想辦法繞過（例如換別的指令、先寫一支程式再執行）。
+   套件清單和設定（`pyproject.toml`、`package.json`、`uv.lock`、`package-lock.json`、`.gitignore`、Biome 和 StrykerJS 設定）也算關卡：
+   先用編輯工具改 `pyproject.toml` 或 `package.json`，再單獨執行 `uv lock` 或 `npm install`，守門員會列出套件增減問使用者。
+4. 守門員記得使用者同意過的版本。關卡檔案不管怎麼被改到，只要不是同意過的內容，後續修改就會停下來：
+   這時停手，用白話說明改了什麼、為什麼，等使用者回覆。
 
 ## 畫面與使用體驗（避免之後大改）
 
@@ -56,7 +61,8 @@ LangChain Agent 入門課：給會一點 Python、沒做過 Agent 的人自學�
 
 1. 在新分支工作，不直接改 `main`。
 2. 新功能或修 bug：先確認對應的場景存在而且是紅的，再寫程式。修 bug 時，先把 bug 寫成場景，請使用者確認。
-3. 規格裡有還沒接上的句子：`tests/` 平常是鎖住的，先請使用者在訊息開頭打 `#解鎖測試`（只解鎖那一輪），再在 `tests/` 補步驟。
+3. 規格裡有還沒接上的句子：`tests/` 平常是鎖住的，先列出要改哪些測試檔，請使用者在訊息開頭打
+   `#解鎖測試 檔名`（只解鎖那一輪、只開放寫出的檔案，其他測試檔仍會跳視窗），再在 `tests/` 補步驟。
    被測試鎖擋下時要停下來請使用者解鎖，不可以改用腳本或其他指令繞過。
    步驟只負責把引號「」裡的字拿去比對，預期值一律從規格傳進來。
    步驟比對一律用 `assert`：值不對時要是比對沒過，不可以是報錯（例如先把預期值轉成日期或選項，轉不過去就報錯）；
@@ -79,7 +85,7 @@ uv run --no-project python tools/report.py report.json --junit report.xml \
     --changed-since main                                                       # 中文報表（跟 CI 同一個指令）
 uv run --no-project python tools/eol_check.py                                 # 換行檢查（缺 .gitattributes 或有 CRLF 就沒通過）
 python tools/check_env.py                                                     # 環境檢查：uv、git 有沒有裝（只列出 winget 安裝指令，不會自己裝）
-uv sync --locked                                                              # Python 套件：只從 PyPI、照 uv.lock 的指紋安裝
+uv sync --locked --all-groups                                                 # Python 套件：只從 PyPI、照 uv.lock 的指紋安裝（少了 --all-groups 會移除資安工具）
 ```
 
 範例程式與資安檢查（規則見 `docs/網站規格.md`〈資安檢查〉）：
@@ -101,6 +107,30 @@ CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各
 規格變異測試（故意改掉規格「」裡的預期值）有「沒抓到」的時候：代表那一句的步驟沒有真的在比對這個值，
 要修的是步驟，不是規格；先用白話說明是哪一句，再修。
 
+## 守門員故障或誤擋時（只有使用者可以做，AI 不可以自己執行、代打或寫程式模擬這些步驟）
+
+關鍵字要自己打在訊息最開頭，貼上的不算。
+
+**一、AI 說「修改先停下來」**：有規格或關卡檔案變了，而且不是你同意過的內容。看訊息列出的檔案：
+
+- 是你知道的修改，要繼續 → 打 `#同意關卡`。守門員會記住現在的版本。
+- 不要這些修改 → 打 `#還原關卡`。這一輪開放 AI 改回來，每個檔案仍會跳視窗。
+- 不知道是誰改的 → 直接問 AI。它還是可以看檔案，只是不能改。
+
+第一次使用、換電腦、重新下載專案，或切換到有新內容的分支時，也會這樣，屬於正常。
+訊息說「紀錄壞掉了」時，一樣看過內容再打 `#同意關卡`，守門員會重新建立紀錄。
+
+**二、守門員自己壞掉**：AI 做什麼都被擋、出現「守門員沒有執行成功」或「看不懂這個動作」，打關鍵字也沒用。
+
+1. 自己打開 PowerShell（不要請 AI 打），進到專案資料夾：`cd 專案資料夾的位置`
+2. 確認有裝 uv：`uv --version`。沒有版本號，就照訊息裡的指令安裝，重開 Claude Code，通常這樣就好了。
+3. 把守門員換回 `main` 上的版本：`git restore --source=origin/main -- .claude/hooks .claude/settings.json`
+4. 重開 Claude Code，在訊息開頭打 `#同意關卡`。
+5. 還是不行，代表 `main` 上的版本也有問題：執行 `git log --oneline -5 origin/main -- .claude/hooks`，
+   把第 3 步的 `origin/main` 換成清單裡比較舊那一行開頭的代號，再做一次。
+
+第 3 步只會換掉守門員的檔案，其他檔案不受影響；但守門員裡還沒提交的修改會不見。
+
 ## 結構
 
 - `ux/設計.json`：畫面與流程設計（使用者用設計工作台做的）
@@ -112,4 +142,6 @@ CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各
   `.githooks/pre-commit`：提交前用 gitleaks 檢查金鑰
 - `tools/report.py`：中文報表；`tools/spec_mutation.py`：規格變異測試；`tools/eol_check.py`：換行檢查；
   `.github/workflows/ci.yml`：自動關卡
+- `.claude/hooks/`：`guard.py` 守門員、`test_lock.py` 測試鎖、`shared.py` 兩者共用；
+  紀錄在 `.git/claude-guard/`、`.claude/guard/`、`.claude/test-lock/`（不提交，AI 不可以改）
 - `.gitattributes`：換行一律 LF（Windows 批次檔 .bat、.cmd 用 CRLF），換行檢查會確認它在
