@@ -1,5 +1,7 @@
 # AI 開發守門員起手包：防止「改 A 壞 B」的自動關卡。
-# 每次 push 或開 PR：跑全部規格（迴歸測試）＋靜態檢查＋覆蓋率＋變異測試＋規格變異測試，產生中文報表並留言在 PR。
+# 每次 push 或開 PR：跑全部規格（迴歸測試）＋靜態檢查＋覆蓋率＋變異測試＋規格變異測試＋換行檢查，產生中文報表並留言在 PR。
+# Linux（ubuntu）和 Windows 各跑一次；變異測試（mutmut）不支援 Windows，只在 ubuntu 跑。
+# 檢查都用 Python 指令寫，不依賴 bash：本機和 CI 跑的是同一個指令。
 # 另外兩個工作：「範例程式」（verify.py，兩種模型共 28 格）和「資安檢查」（docs/網站規格.md〈資安檢查〉第二道），
 # 結果都寫進同一份中文報表。任何工具沒跑完，都算沒通過。
 # 要加部署：請 AI 新增一個 deploy 工作，用 needs: [check] 讓它只在全部通過、而且是 main 時才跑，
@@ -161,10 +163,14 @@ jobs:
           exit 1
 
   check:
-    name: 規格、靜態檢查、覆蓋率、變異測試
+    name: 規格、靜態檢查、覆蓋率、變異測試（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     needs: [examples, semgrep, security]
     if: always()                    # 另外兩個工作沒過也要產生報表，報表會寫出原因並擋下
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
       pull-requests: write          # 把中文報表留言在 PR 上
@@ -195,6 +201,8 @@ jobs:
           --cucumberjson=report.json --junitxml=report.xml
 
       - name: 變異測試（故意改壞程式，看測試抓不抓得到）
+        # mutmut 不支援 Windows，只在 ubuntu 跑；ubuntu 這一份照樣一定要過
+        if: runner.os == 'Linux'
         id: mutation
         continue-on-error: true
         run: |
@@ -206,55 +214,28 @@ jobs:
         continue-on-error: true
         run: uv run --group dev python tools/spec_mutation.py --out spec-mutation.json
 
-      - name: 找出這次改到的檔案
-        id: specs
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [ -n "$BASE" ] && git cat-file -e "$BASE" 2>/dev/null; then
-            # 改到的所有檔案都交給報表，不在這裡篩選：哪些是規格（.feature、ux/ 設計檔）、
-            # 哪些是自動關卡、哪些步驟變了，由報表判斷（規則和守門員一模一樣）。
-            # 一行一個檔名寫進檔案，不用空格串起來：檔名有空格（例如 ux/記帳 v2/設計.json）才不會被拆開
-            git -c core.quotepath=false diff --name-only "$BASE" HEAD > changed.txt
-            echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: 中文報表
+        # 改到的所有檔案都交給報表（--changed-since），不在這裡篩選：哪些是規格（.feature、ux/ 設計檔）、
+        # 哪些是自動關卡、哪些步驟變了，由報表判斷（規則和守門員一模一樣）。
+        # 一定要交給報表：變異測試統計檔（ubuntu）和規格變異測試結果檔不在，代表中途出錯，報表會寫「沒有跑完」並擋下。
+        # 覆蓋率：交給報表讀實際的數字，門檻照 pyproject.toml（只在那裡設定）。
+        # 靜態檢查、全部規格那一步沒通過時，報表會在後面補一段並擋下（--lint、--tests）。
         id: report
-        env:
-          BASE: ${{ steps.specs.outputs.base }}
-          LINT: ${{ steps.lint.outcome }}
-          TESTS: ${{ steps.tests.outcome }}
-        run: |
-          args=(report.json)
-          [ -f report.xml ] && args+=(--junit report.xml)
-          # 一定要交給報表：統計檔不在，代表變異測試中途出錯，報表會寫「變異測試沒有跑完」並擋下
-          args+=(--mutation mutants/mutmut-cicd-stats.json)
-          # 覆蓋率：交給報表讀實際的數字，門檻照 pyproject.toml（只在那裡設定）
-          [ -f coverage.json ] && args+=(--coverage-json coverage.json)
-          # 規格變異測試：一定要交給報表；有值沒抓到、或結果檔不在（沒跑完），報表都會擋下
-          args+=(--spec-mutation spec-mutation.json)
-          # 範例程式與資安檢查：一定要交給報表；結果檔不在就是沒跑完，報表會擋下
-          args+=(--examples examples.txt --security security.json)
-          if [ -n "$BASE" ] && [ -f changed.txt ]; then
-            mapfile -t changed < changed.txt
-            args+=(--changed "${changed[@]}" --base "$BASE")
-          fi
-          set +e
-          uv run --no-project python tools/report.py "${args[@]}" > report.md
-          code=$?
-          if [ "$LINT" != "success" ]; then
-            printf '\n### ❌ 靜態檢查沒通過\n程式碼有錯字或沒用到的東西。請 AI 執行 `uv run --group dev ruff check .` 並修正。\n' | tee -a report.md >> "$GITHUB_STEP_SUMMARY"
-            code=1
-          fi
-          if [ "$TESTS" != "success" ] && [ "$code" = "0" ]; then
-            printf '\n### ❌ 測試程式本身出錯\n請 AI 查看這次執行的紀錄（Actions → 這次執行 → 全部規格）並修正。\n' | tee -a report.md >> "$GITHUB_STEP_SUMMARY"
-            code=1
-          fi
-          exit $code
+        run: >
+          uv run --no-project python tools/report.py report.json --junit report.xml
+          ${{ runner.os == 'Linux' && '--mutation mutants/mutmut-cicd-stats.json' || '' }}
+          --coverage-json coverage.json --spec-mutation spec-mutation.json
+          --changed-since "${{ github.event.pull_request.base.sha || github.event.before }}"
+          --examples examples.txt --security security.json
+          --lint ${{ steps.lint.outcome }} --tests ${{ steps.tests.outcome }} --out report.md
+
+      - name: 換行檢查（缺少 .gitattributes 或出現不該有的 CRLF 就亮紅燈）
+        if: always()
+        run: uv run --no-project python tools/eol_check.py
 
       - name: 在 PR 留言中文報表
-        if: always() && github.event_name == 'pull_request' && hashFiles('report.md') != ''
+        # 只用 ubuntu 那一份留言；Windows 那一份的報表看「Actions → 這次執行」的摘要
+        if: always() && runner.os == 'Linux' && github.event_name == 'pull_request' && hashFiles('report.md') != ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

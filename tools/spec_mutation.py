@@ -318,11 +318,12 @@ def bound_features(project: Path) -> dict[Path, dict]:
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "_spec_mutation_probe.py").write_text(PROBE, encoding="utf-8")
         out = Path(tmp) / "found.json"
-        env = {**os.environ, "SPEC_MUTATION_PROBE": str(out),
+        # 子程式一律用 UTF-8 印、這裡也用 UTF-8 讀：Windows 預設編碼（例如 cp950）讀不懂中文時，輸出會變成 None
+        env = {**os.environ, "SPEC_MUTATION_PROBE": str(out), "PYTHONUTF8": "1",
                "PYTHONPATH": os.pathsep.join(filter(None, [tmp, os.environ.get("PYTHONPATH")]))}
         command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
                    "-p", "_spec_mutation_probe"]
-        subprocess.run(command, cwd=project, capture_output=True, text=True, env=env, timeout=600)
+        subprocess.run(command, cwd=project, capture_output=True, text=True, encoding="utf-8", env=env, timeout=600)
         if not out.is_file():
             raise RuntimeError("問不到 pytest 接上了哪些規格（收集測試失敗）")
         found: dict[Path, dict] = {}
@@ -350,8 +351,9 @@ def run_one(copy: Path, feature: Path, test: Path, text: str) -> str:
     target.write_text(text, encoding="utf-8")
     try:
         done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-rf", "-p", "no:cacheprovider", str(test)],
-                              cwd=copy, capture_output=True, text=True, timeout=300,
-                              env={**os.environ, "COLUMNS": "100000"})   # 失敗摘要不要截斷（場景名稱很長時）
+                              cwd=copy, capture_output=True, text=True, encoding="utf-8", timeout=300,
+                              # 失敗摘要不要截斷（場景名稱很長時）；中文輸出一律用 UTF-8 印、用 UTF-8 讀
+                              env={**os.environ, "COLUMNS": "100000", "PYTHONUTF8": "1"})
         if done.returncode == 0:
             return "passed"
         if "StepDefinitionNotFoundError" in done.stdout:

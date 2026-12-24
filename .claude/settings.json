@@ -8,6 +8,7 @@
       "Edit(pyproject.toml)",
       "Edit(/tools/report.py)",
       "Edit(/tools/spec_mutation.py)",
+      "Edit(/tools/eol_check.py)",
       "Edit(CLAUDE.md)",
       "Edit(/ux/**)",
       "Edit(/docs/UX設計.md)",
@@ -37,11 +38,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project --quiet python \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\" || { echo '守門員沒有執行成功（例如這台電腦沒有裝 uv），為了安全先擋下這個動作。請先裝好 uv。' >&2; exit 2; }"
+            "command": "uv run --no-project --quiet python \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\" || { echo '守門員沒有執行成功（例如這台電腦沒有裝 uv），為了安全先擋下這個動作。請先裝好 uv（Windows：winget install --id astral-sh.uv -e --source winget；Mac、Linux：https://docs.astral.sh/uv/getting-started/installation/），裝好後重開 Claude Code。' >&2; exit 2; }"
           },
           {
             "type": "command",
-            "command": "uv run --no-project --quiet python \"$CLAUDE_PROJECT_DIR/.claude/hooks/test_lock.py\" || { echo '測試鎖沒有執行成功（例如這台電腦沒有裝 uv），為了安全先擋下這個動作。請先裝好 uv。' >&2; exit 2; }"
+            "command": "uv run --no-project --quiet python \"$CLAUDE_PROJECT_DIR/.claude/hooks/test_lock.py\" || { echo '測試鎖沒有執行成功（例如這台電腦沒有裝 uv），為了安全先擋下這個動作。請先裝好 uv（Windows：winget install --id astral-sh.uv -e --source winget；Mac、Linux：https://docs.astral.sh/uv/getting-started/installation/），裝好後重開 Claude Code。' >&2; exit 2; }"
           }
         ]
       }
