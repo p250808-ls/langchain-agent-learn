@@ -21,6 +21,8 @@ def cells(text):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):  # Windows 導出輸出時預設不是 UTF-8，印不出 ✓、✗
+        sys.stdout.reconfigure(encoding="utf-8")
     os.chdir(ROOT)
     server = mock_server.start()
     url = f"http://127.0.0.1:{server.server_port}"

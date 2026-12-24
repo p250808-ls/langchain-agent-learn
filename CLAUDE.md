@@ -34,6 +34,24 @@ LangChain Agent 入門課：給會一點 Python、沒做過 Agent 的人自學�
 - 改畫面時，規則規格必須照樣全綠；規則規格變紅，代表改畫面動到了規則，要先停下來說明。
 - 有畫面的專案，E2E 要包含無障礙檢查（axe），沒有「嚴重」或「重大」等級的問題才算通過。
 
+## 變異測試的嚴格度（專案變大時才分級）
+
+- **預設全部是「嚴格」**：每次 PR 全部都跑，一個沒抓到就擋下。目前的自動關卡只有這一種做法。
+- **還不分級的時候，也要先把核心和其他程式分開放**：金額、補助計算、權限登入、個資遮蔽、法規判斷放在自己的資料夾，以後才容易分級。
+- **什麼時候提醒使用者考慮分級**：PR 檢查常常超過 15 分鐘，或專案裡同時有明顯的高風險和低風險程式。只能提醒，由使用者決定要不要開始。
+- 使用者決定分級以後，依「出錯的代價」分三級，不依程式難不難寫：
+
+  | 等級 | 適用範圍 | 變異測試 | 沒抓到時 |
+  |---|---|---|---|
+  | 嚴格 | 金額、補助計算、權限登入、個資遮蔽、法規判斷 | PR 查改到的檔案，每晚全部跑 | 一個都不放過 |
+  | 標準 | 一般商業流程、資料匯入 | PR 查改到的檔案 | 先只警告，穩定後由使用者設門檻 |
+  | 基本 | 畫面文字、版面、教學內容、一次性工具 | 不跑 | 不適用 |
+
+- **三級都要跑全部規格和靜態檢查**，這兩項不能降級。
+- **沒有列在分級清單裡的檔案，一律算「嚴格」。**
+- **不可以自己把檔案改到比較鬆的等級**，更不可以因為測試過不了才改。要改，先用白話說明是哪個檔案、為什麼，由使用者決定。
+- 開始分級的第一步，是讓規格變異測試在 PR 只查相關的規格、每晚全部跑；每晚的全部檢查和分級清單的保護（守門員會先問人）要一起做好，不能只做省時間的那一半。
+
 ## 每次修改的流程
 
 1. 在新分支工作，不直接改 `main`。
@@ -57,7 +75,11 @@ uv run --group dev pytest --cov --cov-report=term --cov-report=json:coverage.jso
 uv run --group dev --group mutation mutmut run && uv run --group mutation mutmut export-cicd-stats
 uv run --group dev python tools/spec_mutation.py --out spec-mutation.json      # 規格變異測試
 uv run --no-project python tools/report.py report.json --junit report.xml \
-    --mutation mutants/mutmut-cicd-stats.json --coverage-json coverage.json --spec-mutation spec-mutation.json
+    --mutation mutants/mutmut-cicd-stats.json --coverage-json coverage.json --spec-mutation spec-mutation.json \
+    --changed-since main                                                       # 中文報表（跟 CI 同一個指令）
+uv run --no-project python tools/eol_check.py                                 # 換行檢查（缺 .gitattributes 或有 CRLF 就沒通過）
+python tools/check_env.py                                                     # 環境檢查：uv、git 有沒有裝（只列出 winget 安裝指令，不會自己裝）
+uv sync --locked                                                              # Python 套件：只從 PyPI、照 uv.lock 的指紋安裝
 ```
 
 範例程式與資安檢查（規則見 `docs/網站規格.md`〈資安檢查〉）：
@@ -73,6 +95,8 @@ CI 的「資安檢查」工作跑 gitleaks（全部歷史）、.env 檢查、ban
 暫時接受的漏洞只能列在 `security-accept.toml`（逐一寫編號、範圍和到期日，最多 30 天，過期自動擋下，不可以自動延長）；
 Semgrep 用 uvx 獨立執行，版本也固定在這個檔案。
 
+CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各跑一次；變異測試（mutmut）不支援 Windows，只在 ubuntu 跑。
+
 變異測試有「沒抓到」的時候：先用白話告訴使用者「哪個行為改壞了也沒人發現」，建議補哪一句規格，由使用者決定。
 規格變異測試（故意改掉規格「」裡的預期值）有「沒抓到」的時候：代表那一句的步驟沒有真的在比對這個值，
 要修的是步驟，不是規格；先用白話說明是哪一句，再修。
@@ -86,4 +110,6 @@ Semgrep 用 uvx 獨立執行，版本也固定在這個檔案。
 - `examples/`：教材範例（Notebook 的一格一格，用 `# %%` 分格）；`verify.py` 用 `mock_server.py` 不需要金鑰就能檢查
 - `tools/security.py`：把資安工具的結果整理成白話；`.github/workflows/security-weekly.yml`：每週資安檢查；
   `.githooks/pre-commit`：提交前用 gitleaks 檢查金鑰
-- `tools/report.py`：中文報表；`tools/spec_mutation.py`：規格變異測試；`.github/workflows/ci.yml`：自動關卡
+- `tools/report.py`：中文報表；`tools/spec_mutation.py`：規格變異測試；`tools/eol_check.py`：換行檢查；
+  `.github/workflows/ci.yml`：自動關卡
+- `.gitattributes`：換行一律 LF（Windows 批次檔 .bat、.cmd 用 CRLF），換行檢查會確認它在

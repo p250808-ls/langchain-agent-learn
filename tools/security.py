@@ -326,6 +326,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--semgrep-latest", help="Semgrep 最新版環境的 pip-audit 結果（每週檢查用）")
     ap.add_argument("--semgrep-latest-version")
     args = ap.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):     # Windows 導出輸出時預設不是 UTF-8，印不出 ✅、❌
+        sys.stdout.reconfigure(encoding="utf-8")
     checks = []
     if args.gitleaks:
         checks.append(gitleaks(args.gitleaks))

@@ -1,0 +1,7 @@
+# 換行統一：不管在 Windows、macOS 還是 Linux 取出，文字檔一律用 LF。
+# 圖片這類二進位檔由 git 自動判斷，不會被改。
+* text=auto eol=lf
+
+# Windows 批次檔要用 CRLF 才跑得正常
+*.bat text eol=crlf
+*.cmd text eol=crlf
