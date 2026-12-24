@@ -1,0 +1,56 @@
+[project]
+name = "langchain-agent-learn"
+version = "0.1.0"
+description = "LangChain Agent 入門課：7 章教材、可執行的範例程式與測驗網站"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-bdd>=8",        # 讓中文 .feature 規格直接變成測試
+    "pytest-cov>=6",        # 覆蓋率
+    "ruff>=0.8",            # 靜態檢查
+]
+mutation = ["mutmut>=3"]    # 變異測試
+security = [
+    "bandit>=1.8",          # 找程式裡的資安寫法問題
+    "pip-audit>=2.7",       # 找套件的已知漏洞
+    "zizmor>=1.5",          # 檢查 .github/workflows/ 的自動化設定
+]
+# Semgrep 不放在這裡：用獨立環境（uvx）執行，版本固定在 security-accept.toml
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+disable_test_id_escaping_and_forfeit_all_rights_to_community_support = true
+
+[tool.coverage.run]
+source = ["app"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# 教材 ch03～ch07 是 Notebook 的一格一格（用「# %%」分格），不是獨立程式：
+# model 由 model_claude.py 或 model_deepseek.py 先準備好（verify.py 會先執行它），
+# 所以「沒定義 model」「import 不在最上面」「迴圈變數沒用到」是誤報。只排除這三條，其他檢查照常。
+# model_claude.py、model_deepseek.py 不在排除範圍。
+"examples/ch*.py" = ["F821", "E402", "B007"]
+
+[tool.mutmut]
+source_paths = ["app/"]
+pytest_add_cli_args_test_selection = ["tests/"]
+also_copy = ["specs/"]
+
+[tool.uv]
+package = false

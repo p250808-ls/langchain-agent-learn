@@ -1,0 +1,19 @@
+#!/bin/sh
+# 資安檢查第一道（docs/網站規格.md〈資安檢查〉）：提交前，用 gitleaks 檢查要提交的檔案裡有沒有金鑰。
+# 啟用方式（每台電腦做一次；教室電腦每晚還原，要重做）：git config core.hooksPath .githooks
+# 沒裝 gitleaks 就擋下：工具沒跑，等於沒通過。安裝：winget install --id Gitleaks.Gitleaks -e
+# 報表不印出金鑰內容（--redact）。
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "❌ 提交被擋下：這台電腦沒有 gitleaks，沒辦法檢查金鑰。" >&2
+  echo "   請在 PowerShell 執行：winget install --id Gitleaks.Gitleaks -e  （裝好後重開終端機再提交）" >&2
+  exit 1
+fi
+
+if ! gitleaks git --pre-commit --staged --redact --no-banner --verbose; then
+  echo "" >&2
+  echo "❌ 提交被擋下：要提交的檔案裡看起來有金鑰（上面列出檔案和行數，金鑰內容已遮住）。" >&2
+  echo "   請把金鑰移出檔案（放到 .env 或 GitHub／Cloudflare 的 Secrets），再重新提交。" >&2
+  echo "   如果這把金鑰曾經推上 GitHub，先到該服務的後台停用它。" >&2
+  exit 1
+fi

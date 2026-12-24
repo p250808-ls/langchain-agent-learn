@@ -1,0 +1,67 @@
+# 資安檢查第三道（docs/網站規格.md〈資安檢查〉）：每週一次，就算沒人改程式也檢查。
+# 套件可能在這週被公布新漏洞；金鑰檢查看全部提交歷史。沒通過時 GitHub 會寄信通知。
+# 這個檔案不使用任何 GitHub Secrets；action 一律固定到完整的 commit SHA，checkout 不留下登入資訊。
+name: security-weekly
+on:
+  schedule:
+    - cron: "0 1 * * 1"             # 每週一 01:00 UTC（台灣時間早上 9 點）
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  weekly:
+    name: 每週資安檢查
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: 金鑰外流（gitleaks，全部提交歷史）
+        continue-on-error: true
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git . --redact --no-banner --log-opts="--all" \
+            --report-format json --report-path "$RUNNER_TEMP/gitleaks.json"
+
+      - name: 套件漏洞（pip-audit：課程套件、開發套件、Semgrep 環境、Semgrep 最新版）
+        id: audit
+        continue-on-error: true
+        run: |
+          version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('security-accept.toml','rb'))['semgrep']['version'])")
+          latest=$(curl -sSf https://pypi.org/pypi/semgrep/json | uv run --no-project python -c "import json,sys; print(json.load(sys.stdin)['info']['version'])")
+          echo "semgrep_latest=$latest" >> "$GITHUB_OUTPUT"
+          uv pip compile requirements.txt --python-version 3.12 --quiet -o "$RUNNER_TEMP/course.txt"
+          uv export --all-groups --no-hashes --no-emit-project --format requirements-txt --quiet -o "$RUNNER_TEMP/dev.txt"
+          echo "semgrep==$version" | uv pip compile - --python-version 3.12 --quiet -o "$RUNNER_TEMP/semgrep-env.txt"
+          echo "semgrep==$latest" | uv pip compile - --python-version 3.12 --quiet -o "$RUNNER_TEMP/semgrep-latest.txt"
+          for name in course dev semgrep-env semgrep-latest; do
+            uv run --only-group security pip-audit -r "$RUNNER_TEMP/$name.txt" --no-deps --disable-pip \
+              -f json -o "$RUNNER_TEMP/pip-audit-$name.json" || true
+          done
+
+      # 過了暫時接受的期限會自動擋下；Semgrep 新版已修正時也擋下，提醒升級（沒通過時 GitHub 會寄信）
+      - name: 整理結果（白話、不印出金鑰）；有問題或沒跑完就擋下
+        env:
+          LATEST: ${{ steps.audit.outputs.semgrep_latest }}
+        run: >
+          uv run --no-project python tools/security.py --out security.json
+          --gitleaks "$RUNNER_TEMP/gitleaks.json" --env
+          --pip-audit "課程套件=$RUNNER_TEMP/pip-audit-course.json"
+          --pip-audit "開發套件=$RUNNER_TEMP/pip-audit-dev.json"
+          --pip-audit "Semgrep 環境=$RUNNER_TEMP/pip-audit-semgrep-env.json" --accept security-accept.toml
+          --semgrep-latest "$RUNNER_TEMP/pip-audit-semgrep-latest.json" --semgrep-latest-version "$LATEST"
+          | tee -a "$GITHUB_STEP_SUMMARY"

@@ -23,7 +23,10 @@ class H(BaseHTTPRequestHandler):
         th = (
             b.get("thinking", {}).get("type") != "disabled" and "/messages" in self.path
         )
-        w = lambda s: (self.wfile.write(s.encode()), self.wfile.flush())
+        def w(s):
+            self.wfile.write(s.encode())
+            self.wfile.flush()
+
         if self.path.endswith("/messages"):
             u = {"input_tokens": 12, "output_tokens": 6}
             m = {
@@ -44,7 +47,9 @@ class H(BaseHTTPRequestHandler):
                 ) + [{"type": "text", "text": "".join(words)}]
                 m["stop_reason"] = "end_turn"
                 return w(json.dumps(m))
-            e = lambda t, d: w(f"event: {t}\ndata: {json.dumps({'type': t, **d})}\n\n")
+            def e(t, d):
+                w(f"event: {t}\ndata: {json.dumps({'type': t, **d})}\n\n")
+
             e("message_start", {"message": m})
             i = 0
             if th:
