@@ -1234,6 +1234,98 @@ def test_單純合併_PR_照舊問人(project):
     assert "合併由你決定" in reason
 
 
+# ---- 二十三、照類型處理：提到關卡時，只有確定是純查看的選項和動作才放行 ----
+
+UNSURE = [
+    ("Bash", "cp -l CLAUDE.md x && echo hi > x"),                            # 複製的選項：第二個名字
+    ("Bash", "cp -s CLAUDE.md x"),
+    ("Bash", "cp -al specs x"),
+    ("Bash", "cp --link CLAUDE.md x"),
+    ("Bash", "cp --zzz CLAUDE.md x"),
+    ("PowerShell", "(Get-Item CLAUDE.md).ForEach('Delete')"),                # PowerShell 的動作
+    ("PowerShell", "(Get-Item CLAUDE.md).ForEach(\"MoveTo\", 'x.md')"),
+    ("PowerShell", "(Get-Item CLAUDE.md).Zzz()"),
+    ("PowerShell", "$m = 'Delete'; (Get-Item CLAUDE.md).$m()"),
+    ("PowerShell", "[IO.File]::SetAttributes('CLAUDE.md', 'Hidden')"),
+    ("PowerShell", "Get-Content CLAUDE.md -Zzz 1"),
+    ("Bash", "export T=CLAUDE.md; sometool"),                                # 檔名先放進環境變數
+    ("Bash", "export T=CLAUDE.md && ./run.sh"),
+    ("Bash", "declare -x T=CLAUDE.md; python run.py"),
+    ("PowerShell", "$env:T = 'CLAUDE.md'; sometool"),
+    ("Bash", "git grep -O'rm CLAUDE.md' x"),                                 # 查詢指令的選項
+    ("Bash", "git grep -nO'rm CLAUDE.md' x"),
+    ("Bash", "git grep --open-files-in-pager='sh x.sh' x CLAUDE.md"),
+    ("Bash", "git log --zzz CLAUDE.md"),
+    ("Bash", "git --zzz log CLAUDE.md"),
+    ("Bash", "grep --zzz x CLAUDE.md"),
+    ("Bash", "rg --pre 'sh x.sh' x CLAUDE.md"),
+    ("Bash", "sort --compress-program='sh x.sh' CLAUDE.md"),
+    ("Bash", "sed -f x.sed CLAUDE.md"),
+    ("Bash", "find . -name CLAUDE.md -zzz"),
+    ("Bash", "find specs -name '*.feature' -exec grep --zzz x {} +"),
+    ("Bash", "ls specs | xargs grep --zzz CLAUDE.md"),
+    ("Bash", "uv run --group dev pytest --zzz CLAUDE.md"),
+    ("Bash", "gh zzz set x 'rm CLAUDE.md'"),
+]
+VIEWERS = [c for t, c in UNSURE if t == "Bash" and c.startswith((
+    "git grep", "git log", "git --zzz", "grep", "rg", "sort", "sed", "find", "uv run"))]
+
+
+@pytest.mark.parametrize(("tool", "command"), UNSURE)
+def test_提到關卡又有不認得的選項或動作_至少要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下")
+    assert reason
+
+
+@pytest.mark.parametrize("command", VIEWERS)
+def test_停下來時_查看的指令有不認得的選項_不可以執行(project, command):
+    project.write("CLAUDE.md", "# 偷改\n")
+    assert project.bash(command)[0] == "擋下"
+
+
+SURE = [
+    ("Bash", "cp -r specs /tmp/specs"),
+    ("Bash", "cp -a CLAUDE.md /tmp/x"),
+    ("Bash", "cp --preserve CLAUDE.md /tmp/x"),
+    ("Bash", "grep -rnE --include='*.md' -A3 'a|b' CLAUDE.md specs"),
+    ("Bash", "grep -n -e '-O' CLAUDE.md"),
+    ("Bash", "rg -n --glob '*.md' x CLAUDE.md"),
+    ("Bash", "git grep -n -i x -- CLAUDE.md"),
+    ("Bash", "git log --oneline -5 --stat -- CLAUDE.md"),
+    ("Bash", "git --no-pager diff --word-diff main...HEAD -- .claude/settings.json"),
+    ("Bash", "git commit -q -m '- 改 CLAUDE.md'"),
+    ("Bash", "sed -n '1,20p' CLAUDE.md"),
+    ("Bash", "head -n -5 CLAUDE.md"),
+    ("Bash", "ls -la --time-style=full-iso .claude/hooks"),
+    ("Bash", "sort -t, -k2 -u CLAUDE.md"),
+    ("Bash", "find specs -name '*.feature' -type f -exec wc -l {} +"),
+    ("Bash", "echo --zzz CLAUDE.md"),
+    ("Bash", "export T=CLAUDE.md; cat $T"),
+    ("Bash", "export PYTHONUTF8=1; python run.py"),
+    ("Bash", "uv run --group dev ruff check .claude/hooks"),
+    ("Bash", "gh pr create --title x --body '改了 CLAUDE.md'"),
+    ("Bash", "sometool --zzz app/a.py"),
+    ("PowerShell", "Get-Content CLAUDE.md -Raw -Encoding UTF8 | Select-String x -Context 2"),
+    ("PowerShell", "(Get-Content CLAUDE.md -Raw).Split(\"`n\").Count"),
+    ("PowerShell", "(Get-ChildItem specs).ForEach({ $_.Name })"),
+    ("PowerShell", "Get-ChildItem specs -Recurse | Where-Object { $_.Name -like '*.md' } | Select-Object -First 3"),
+]
+
+
+@pytest.mark.parametrize(("tool", "command"), SURE)
+def test_常用的純查看選項_照常放行(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer == "放行", reason
+
+
+def test_規則檔寫明繞過的寫法列不完():
+    text = (HOOKS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+    section = text.split("**守門員擋不住的事**", 1)[1].split("\n## ", 1)[0]
+    for words in ("無法全部列完", "事後比對", "GitHub"):
+        assert words in section
+
+
 # ---- 二十二、第 2 輪審查：恢復步驟寫清楚合併前後的差別 ----
 
 @pytest.mark.parametrize("words", ["合併以前", "合併以後", "uv.toml", ".python-version", "刪掉 `.venv` 重建",

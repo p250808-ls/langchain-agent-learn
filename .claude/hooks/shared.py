@@ -369,12 +369,193 @@ def runs_program(name: str, value: str) -> bool:
         not value or value.isdigit() or value.lower() in NOWHERE or only_looks(value, "Bash"))
 
 
-def member_action(args: list[str]) -> bool:
-    """PowerShell 的「| % Delete」：直接叫每個檔案做一個動作，不是只讀出資料。"""
-    if not args or program(args[0]) not in ("%", "foreach-object", "foreach"):
+# 提到關卡時，只有這裡列出的選項算「確定只是查看」；沒列到的一律問人，所以新的寫法不用一個一個補。
+# 程式 → （單獨的字母, 後面要接內容的字母, 完整的名稱）。會執行別的程式或寫檔的選項故意不列，例如 git grep -O、rg --pre
+READ_OPTIONS = {name: (flags, valued, set(words.split())) for names, flags, valued, words in [
+    ("cat head tail less more nl wc tac rev cut tr uniq paste column comm cmp diff file stat ls dir tree md5sum "
+     "sha1sum sha256sum realpath basename dirname which type uname whoami hostname xxd od jq date mkdir md pwd cygpath",
+     "aAbBdDeEFghHiIklLmMNpPqQrRsStTuUvVwWxXyzZ1", "ncfd", """lines bytes count number help version color colour all
+     almost-all human-readable time-style sort reverse recursive directory classify full-time follow words chars
+     max-line-length check status quiet silent brief unified side-by-side width ignore-case ignore-all-space
+     ignore-space-change ignore-blank-lines strip-trailing-cr text label exclude new-file no-dereference dereference
+     delimiter fields characters complement only-delimited output-delimiter repeated unique delete squeeze-repeats
+     format printf null zero-terminated group-directories-first relative-to canonicalize-existing raw-output
+     compact-output arg argjson slurp null-input tab indent exit-status join-output date utc iso-8601 mime-type table
+     parents mode show-all show-ends show-tabs"""),
+    ("grep egrep fgrep rg", "abcEFGhHiIlLnNopPqrRsSTuUvVwxyzZ0", "eABCmfgtTdDMj", """include exclude exclude-dir
+     exclude-from color colour count ignore-case line-number no-line-number files-with-matches files-without-match
+     only-matching quiet silent recursive regexp file fixed-strings extended-regexp perl-regexp word-regexp
+     line-regexp invert-match no-filename with-filename no-messages max-count context after-context before-context
+     text binary-files null glob iglob type type-not hidden no-ignore files heading no-heading multiline
+     multiline-dotall pcre2 replace smart-case case-sensitive sort max-depth max-columns json stats follow vimgrep
+     column trim help version"""),
+    ("sort", "bcCdfghiMmnrRsuVz", "kotST", """output key field-separator unique reverse numeric-sort
+     general-numeric-sort human-numeric-sort version-sort ignore-case check stable zero-terminated random-sort
+     month-sort"""),
+    ("sed", "nErsuz", "el", "expression quiet silent regexp-extended separate null-data posix debug help version"),
+    ("awk gawk", "", "Fv", "field-separator assign version help"),
+    ("cp mv", "abdfiHLnpPrRTuvx", "tS", """archive recursive force interactive no-clobber preserve no-preserve parents
+     update verbose target-directory no-target-directory backup suffix dereference no-dereference one-file-system
+     strip-trailing-slashes help version"""),
+    ("rsync", "avzrnhtplgoDuPcmqRHAXxi", "", """archive verbose dry-run delete exclude include progress stats checksum
+     recursive update human-readable itemize-changes help version"""),
+    ("xargs", "0rtpx", "InPLdEsaj", """null no-run-if-empty verbose arg-file delimiter max-args max-procs replace
+     max-lines eof jobs"""),
+    ("uv", "qvnU", "p", """group directory project with python extra package only-group with-requirements from
+     no-group no-sync no-project isolated quiet verbose locked frozen all-groups all-extras no-dev dev only-dev exact
+     offline no-cache no-progress no-config active version help"""),
+    ("git-global", "pPv", "Cc", """no-pager paginate git-dir work-tree no-optional-locks literal-pathspecs version
+     help"""),
+    ("git", "abBcCdDEfFGhiIlLMnNpPqrRsStTuUvwWzZ01", "emAFGLS", """stat shortstat numstat name-only name-status
+     oneline graph decorate no-decorate all branches tags remotes format pretty abbrev abbrev-commit no-abbrev-commit
+     patch no-patch patch-with-stat raw color no-color word-diff word-diff-regex color-words color-moved cached staged
+     unified function-context ignore-all-space ignore-space-change ignore-space-at-eol ignore-blank-lines
+     ignore-cr-at-eol diff-algorithm diff-filter find-renames find-copies no-renames exit-code quiet check full-index
+     binary text relative no-relative merge-base no-index no-ext-diff no-textconv textconv first-parent merges
+     no-merges reverse follow since until after before author committer grep all-match invert-grep max-count skip date
+     date-order author-date-order topo-order left-right left-only right-only cherry-pick cherry-mark boundary
+     show-signature walk-reflogs reflog not glob porcelain short long branch show-stash untracked-files ignored
+     ahead-behind no-ahead-behind renames others modified deleted exclude exclude-standard exclude-from stage
+     error-unmatch full-name full-tree recurse-submodules name-object count line-number files-with-matches
+     files-without-match ignore-case word-regexp invert-match extended-regexp basic-regexp fixed-strings perl-regexp
+     only-matching heading break show-function context after-context before-context and or max-depth untracked
+     no-recursive recursive verify show-toplevel git-dir git-common-dir show-prefix abbrev-ref is-ancestor batch sort
+     contains no-contains merged no-merged show-current list heads get-url dirty match exact-match verbose message
+     file amend no-edit allow-empty all-files update intent-to-add force dry-run signoff author-date only include
+     cleanup fixup squash reset-author no-verify prune depth tags no-tags jobs set-upstream set-upstream-to
+     unset-upstream force-with-lease delete move copy ff ff-only no-ff abort continue skip-current onto autostash
+     no-autostash rebase no-rebase root create force-create orphan track no-track detach guess no-guess
+     discard-changes merge conflict ours theirs hard soft keep annotate get get-all get-regexp show-origin show-scope
+     global local system unset unset-all add name-only null path include-untracked no-commit commit log no-log no-stat
+     single-branch no-checkout lock reason help version source refs prefix remote push fetch"""),
+    ("gh", "adfhilqstw", "tbBHFRLSNmcjoXPrpuneJD", """title body body-file base head draft fill fill-first
+     fill-verbose label assignee reviewer milestone project json jq web comments limit state author search repo watch
+     required interval fail-fast name-only patch color log log-failed exit-status job verbose workflow branch event
+     commit user status created failed name dir pattern squash merge rebase delete-branch auto admin subject
+     match-head-commit add-label remove-label add-reviewer remove-reviewer method field raw-field header input
+     paginate slurp silent include cache comment approve request-changes attempt all public private source remote push
+     visibility description order sort reason notes-file target latest prerelease help version"""),
+    (" ".join(CHECKERS), "aAdfhilLqrRsSvVxXwCB", "knmcotWpje", """cov cov-report cov-branch no-cov cov-config
+     cov-fail-under cucumberjson junitxml tb maxfail lf ff last-failed failed-first collect-only durations import-mode
+     strict-markers strict-config no-header no-summary capture showlocals verbose quiet basetemp rootdir deselect
+     ignore ignore-glob setup-show exitfirst stepwise disable-warnings color cache-clear fix write apply apply-unsafe
+     fix-only autofix unsafe unsafe-fixes check diff select extend-select extend-ignore output-format output-file
+     output out json-output line-length target-version preview show-files show-settings no-cache config exclude
+     extend-exclude statistics watch exit-zero stdin-filename redact no-banner log-opts report-format report-path
+     source baseline-path log-level exit-code no-git staged format msg-template min-severity min-confidence persona
+     offline no-online-audits severity severity-level confidence-level recursive requirement no-deps disable-pip
+     strict ignore-vuln metrics json error timeout jobs max-children include omit branch show-missing skip-covered
+     fail-under html xml no-emit noEmit pretty version help"""),
+] for name in names.split()}
+# 參數只是文字的指令：-什麼都不會變成選項
+TEXT_ONLY = set("""echo printf test [ [[ true false : cd pushd popd read export unset set seq sleep for select break
+    continue return shift exit wait write-output write-host""".split())
+POWERSHELL_LOOK = {n for n in LOOK if "-" in n} | {"gc", "sls", "gci", "gi", "ft", "fl", "where", "?", "%", "foreach",
+                                                   "copy-item", "cpi", "copy", "move-item", "mi", "move"}
+POWERSHELL_OPTIONS = set("""path literalpath raw encoding totalcount tail head first last skip wait readcount
+    delimiter recurse filter include exclude depth name file directory hidden force pattern simplematch casesensitive
+    context allmatches list notmatch quiet property expandproperty unique index descending ascending line word
+    character sum average maximum minimum inputobject membername autosize wrap groupby hidetableheaders width compress
+    asarray ashashtable header algorithm referenceobject differenceobject includeequal excludedifferent passthru
+    syncwindow leaf parent extension leafbase childpath resolve pathtype erroraction outvariable ea format uformat
+    date seconds milliseconds id all syntax destination container confirm whatif erroractionpreference like notlike
+    match eq ne gt lt ge le in notin contains notcontains is isnot not and or replace split join f ceq cne clike
+    cmatch creplace imatch ireplace isplit csplit stream""".split())
+GH_USUAL = set("""pr issue run repo api release auth workflow search label browse status secret variable gist ruleset
+    cache project org""".split())
+FIND_OPTIONS = set("""name iname path ipath wholename regex iregex type maxdepth mindepth newer mtime mmin ctime cmin
+    atime amin size empty perm user group print print0 printf ls quit prune not o or a and true false follow depth
+    xdev mount regextype readable writable executable samefile links inum delete fprint fprintf fls exec execdir ok
+    okdir L H P""".split())
+# PowerShell 檔案或文字後面接的動作（.Split(…)），確定只是讀取或計算的
+READ_METHODS = PROPERTIES | set("""foreach where startswith endswith contains indexof lastindexof trimstart trimend
+    insert remove padleft padright gettype equals tochararray getenumerator adddays tolocaltime touniversaltime match
+    join format compareto readtoend readline close dispose add toarray""".split())
+
+
+def unlisted(name: str, words: list[str]) -> bool:
+    """有沒有名單上沒有的選項。"""
+    flags, valued, long = READ_OPTIONS.get(name, ("", "", set()))
+    i = 0
+    while i < len(words):
+        word, bare = words[i], words[i].lstrip("-")
+        i += 1
+        if word == "--":
+            return False
+        if not word.startswith("-") or not bare or bare[0].isdigit():
+            continue
+        plain = re.split(r"[=:]", bare)[0].lower()
+        if name in POWERSHELL_LOOK:          # PowerShell 的選項可以只寫開頭幾個字
+            if not any(known.startswith(plain) for known in POWERSHELL_OPTIONS):
+                return True
+        elif word.startswith("--"):
+            if bare.split("=", 1)[0] not in long:
+                return True
+        elif not (len(plain) > 3 and plain in POWERSHELL_OPTIONS and not name.startswith("git")):
+            for at, letter in enumerate(bare):
+                if letter in valued:         # 後面整段都是它的內容；沒有接著寫，就是下一個字
+                    i += at == len(bare) - 1
+                    break
+                if letter not in flags and not letter.isdigit():
+                    return True
+    return False
+
+
+def not_surely_reading(args: list[str]) -> bool:
+    """平常只是查看或複製的指令，用了名單上沒有的選項或動作。其他程式不在這裡判斷。"""
+    if not args or version_only(program(args[0]), args[1:]):
         return False
-    words = [a for a in args[1:] if not a.startswith("-") and not a.isdigit()]
-    return bool(words) and words[0].lower() not in PROPERTIES
+    name, rest = program(args[0]), args[1:]
+    if name in ("uv", "uvx", "xargs"):       # 前面是它自己的選項，後面是真正執行的指令
+        after = after_options(rest, XARGS_OPTIONS_WITH_VALUE if name == "xargs" else UV_OPTIONS_WITH_VALUE)
+        own = rest[:len(rest) - len(after)]
+        if name == "uv":
+            inner = after_options(after[1:], UV_OPTIONS_WITH_VALUE) if after[:1] == ["run"] else []
+            own += after[1:len(after) - len(inner)] if after[:1] == ["run"] else []
+            after = inner
+        return unlisted("xargs" if name == "xargs" else "uv", own) or not_surely_reading(after)
+    if INTERPRETER.match(name) and rest[:1] == ["-m"]:
+        return not_surely_reading(rest[1:])
+    if name == "git":
+        sub, more = git_parts(args)
+        own = args[1:len(args) - len(more) - bool(sub)]
+        if sub == "ls-files":                # -o 在這裡是列出還沒提交的檔案；在其他指令是寫檔
+            more = [a if a.startswith("--") else a.replace("o", "") if a.startswith("-") else a for a in more]
+        return unlisted("git-global", own) or (
+            sub in GIT_LOOK | GIT_USUAL and unlisted("git", more))
+    if name == "gh":
+        return bool(rest) and (rest[0] not in GH_USUAL or unlisted("gh", rest))
+    if name == "find":
+        own, inner = [], None
+        for arg in rest:                     # -exec 到 ; 或 + 之間，是另外要執行的指令
+            if inner is None:
+                own.append(arg)
+                inner = [] if arg in ("-exec", "-execdir", "-ok", "-okdir") else None
+            elif arg not in (";", "+"):
+                inner.append(arg)
+            elif not_surely_reading(inner):
+                return True
+            else:
+                inner = None
+        return any(a.startswith("-") and not a[1:2].isdigit() and a[1:] not in FIND_OPTIONS for a in own) or (
+            not_surely_reading(inner or []))
+    if name in ("%", "foreach-object", "foreach"):      # 「| % Delete」：直接叫每個檔案做一個動作
+        words = [a for a in rest if not a.startswith("-") and not a.isdigit()]
+        if words and words[0].lower() not in PROPERTIES:
+            return True
+    if name == "sed":                        # -i 直接改檔案，另外判斷
+        rest = [a for a in rest if not SED_IN_PLACE.match(a)]
+    return name not in TEXT_ONLY and (name in READ_OPTIONS or name in LOOK | POWERSHELL_LOOK) and unlisted(name, rest)
+
+
+def strange_method(text: str) -> bool:
+    """PowerShell 檔案自己的動作：(Get-Item 檔案).Delete()、.ForEach('Delete')。只認得讀取和計算的。"""
+    if re.search(r"\.(delete|moveto|copyto|appendtext|createtext|openwrite|create|open)\(", text, re.I):
+        return True
+    each = re.findall(r"\.foreach\(\s*([^\s;),]+)", text, re.I)
+    calls = re.findall(r"\.\s*(''|[$\w]+)\s*\(", LITERAL.sub("''", text))
+    return any(e.strip("'\"").lower() not in PROPERTIES for e in each) or any(
+        c.lower() not in READ_METHODS for c in calls)
 
 
 def after_options(args: list[str], with_value: set[str]) -> list[str]:
@@ -938,6 +1119,7 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
     seen: list[tuple[list[str], list[Path]]] = []
     loops: set[str] = set()                  # 迴圈的變數：檔名一個一個放進來
     carrying = False                         # 前一段印出使用者的關鍵字，用 | 接給這一段
+    exported = False                         # 檔名放進環境變數：後面的程式都讀得到
     for n, (sign, part) in enumerate(pieces):
         for ch in sign if not powershell else "":
             if ch == "(":
@@ -965,9 +1147,14 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
                           ASK if scope.guards_gates() else OK)
             elif scope.mention.search(norm(value)) and not part_only_looks(part):
                 now = max(now, ASK)          # 檔名放在前面的設定裡，交給後面的程式
-        if member_action(args):
+        if exported and args and not part_only_looks(part):
+            now = max(now, ASK)
+        exported = exported or (part[0] in ("export", "declare") or part[0].lower().startswith("$env:")) and any(
+            scope.mention.search(norm(value)) for _, value in variables(part))
+        if not_surely_reading(args):
             scope.unsure = True
-            now = max(now, ASK if scope.mention.search(norm(text)) else OK)
+            near = [touch(a, h, scope) for a in args[1:] if not a.startswith("-") for h in spots]
+            now = max(now, ASK if scope.mention.search(norm(text)) or max(near, default=OK) >= ASK else OK)
         if lost and now == OK and (outs or (args and program(args[0]) in WRITERS | COPIERS)):
             now = LOOSE                      # 不知道現在在哪個資料夾
         level = max(level, now)
@@ -998,9 +1185,8 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
                     spots = [here, *spots]
     if re.search(r"::(write|append|delete|copy|move|replace)", text, re.I) and scope.mention.search(norm(text)):
         return BLOCK                         # PowerShell 直接呼叫 .NET 改檔案
-    if powershell and scope.mention.search(norm(text)) and re.search(
-            r"\.(delete|moveto|copyto|appendtext|createtext|openwrite|create|open)\(", text, re.I):
-        level = max(level, ASK)              # 檔案自己的方法：(Get-Item 檔案).Delete()
+    if powershell and scope.mention.search(norm(text)) and strange_method(text):
+        level = max(level, ASK)
     inner = substitutions(text) if not powershell else []
     inner += [s for body, runs in bodies if runs for s in substitutions(body)]
     for piece in inner:
@@ -1023,7 +1209,7 @@ def only_looks(cmd: str, shell: str) -> bool:
 
 def part_only_looks(part: list[str]) -> bool:
     args, outs, _ = redirects(command_part(part))
-    if outs or member_action(args) or any(runs_program(*pair) for pair in variables(part)):
+    if outs or not_surely_reading(args) or any(runs_program(*pair) for pair in variables(part)):
         return False
     if not args:
         return True
