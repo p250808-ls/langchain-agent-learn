@@ -122,17 +122,48 @@ CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各
 
 **二、守門員自己壞掉**：AI 做什麼都被擋、出現「守門員沒有執行成功」或「看不懂這個動作」，打關鍵字也沒用。
 
-1. 自己打開 PowerShell（不要請 AI 打），進到專案資料夾：`cd 專案資料夾的位置`
-2. 確認有裝 uv：`uv --version`。沒有版本號，就照訊息裡的指令安裝，重開 Claude Code，通常這樣就好了。
-3. 先拿到最新的 `main`：`git fetch origin`（沒有網路就跳過，會用上次下載的版本）
-4. 把守門員換回 `main` 上的版本：`git restore --source=origin/main -- .claude/hooks .claude/settings.json`
-5. 重開 Claude Code，在訊息開頭打 `#同意關卡`。
-6. 還是不行，代表 `main` 上的版本也有問題：執行 `git log --oneline -5 origin/main -- .claude/hooks`，
-   把第 4 步的 `origin/main` 換成清單裡比較舊那一行開頭的代號，再做一次。
-7. 每一版都不行，問題可能在專案的 Python 套件資料夾 `.venv`：用檔案總管刪掉專案裡的 `.venv` 資料夾，
-   再執行 `uv sync --locked --all-groups` 重建，然後重做第 5 步。`.venv` 裡只有下載來的套件，刪掉不會弄丟你的東西。
+下面每一步都由你自己動手，不要請 AI 代打。照順序做，做到恢復正常就停，後面的不用做。
+**怎麼知道恢復了**：重開 Claude Code，請 AI「執行 git status 給我看」，看得到結果就是好了。
 
-第 4 步只會換掉守門員的檔案，其他檔案不受影響；但守門員裡還沒提交的修改會不見。
+1. 打開 PowerShell，進到專案資料夾：`cd 專案資料夾的位置`
+2. 確認有裝 uv：`uv --version`。沒有版本號，就照訊息裡的指令安裝，重開 Claude Code。
+3. 看 uv 能不能在這個專案執行：`uv run --no-project --isolated python --version`
+   - 出現 `Python 3.` 開頭的版本號：uv 沒問題，做第 4 步。
+   - 出現 `error`：看訊息裡有下面哪個名稱，處理完再執行一次這個指令，出現版本號以後重開 Claude Code。
+
+     | 訊息裡有 | 你要做什麼 |
+     |---|---|
+     | `.venv` 或 `virtual environment at` | 刪掉 `.venv` 重建，做法在下面 |
+     | `uv.toml` | 這個專案本來沒有這個檔案：用檔案總管把它搬到桌面，不要刪 |
+     | `No interpreter found` | 專案裡有 `.python-version` 的話，把它搬到桌面，不要刪（這個專案本來沒有） |
+     | 都沒有 | 先停下來，把整段訊息留著，找懂電腦的人看，或貼給另一個資料夾裡的 AI 問 |
+4. 把守門員換回**你這個分支最後一次提交**的版本：
+   `git restore --source=HEAD -- .claude/hooks .claude/settings.json`
+   重開 Claude Code，在訊息開頭打 `#同意關卡`。
+5. 還是不行，換回 **`main` 上**的版本，兩行分開執行（沒有網路就跳過第一行）：
+   `git fetch origin`
+   `git restore --source=origin/main -- .claude/hooks .claude/settings.json`
+   重開 Claude Code，在訊息開頭打 `#同意關卡`。
+6. 還是不行，執行 `git log --oneline -5 origin/main -- .claude/hooks`，
+   把第 5 步的 `origin/main` 換成清單裡比較舊那一行開頭的代號，再做一次。
+
+**第 5 步在合併前後有什麼不同**（「合併」是指你在 GitHub 按下 PR 的合併，守門員的修改進到 `main`）：
+
+| | 合併以前 | 合併以後 |
+|---|---|---|
+| `main` 上是哪一版 | 舊的守門員 | 新的守門員 |
+| 打 `#同意關卡` | 可能沒有任何反應，因為舊版不認得。這是正常的，不是失敗 | 會出現「✅ 已記住你同意的版本」或「✅ 目前的規格和關卡都是你同意過的版本」 |
+| 換回以後的保護 | 比較鬆，只適合暫時用。修好以後做一次第 4 步，換回分支上的新版 | 和平常一樣 |
+
+第 4、5 步只會換掉守門員的檔案，其他檔案不受影響；但守門員裡還沒提交的修改會不見。
+
+**刪掉 `.venv` 重建**：只有第 3 步的訊息提到 `.venv` 或 `virtual environment at` 才需要做，其他情況不用。
+`.venv` 裡只有下載來的套件，刪掉不會弄丟你的東西。這一步也由你自己動手：
+
+1. 關掉 Claude Code 和編輯器，不然檔案會被占用、刪不掉。
+2. 用檔案總管打開專案資料夾，刪掉 `.venv`。看不到的話，按「檢視 → 顯示 → 隱藏的項目」。
+3. 在 PowerShell 執行 `uv sync --locked --all-groups`，等它跑完（要有網路）。
+4. 回到上面的第 3 步再確認一次。
 
 **三、只有某一個動作被誤擋**：其他動作都正常，只有一個你覺得沒問題的動作過不了。不用換掉守門員：
 
@@ -160,6 +191,7 @@ CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各
 - `tools/report.py`：中文報表；`tools/spec_mutation.py`：規格變異測試；`tools/eol_check.py`：換行檢查；
   `.github/workflows/ci.yml`：自動關卡
 - `.claude/hooks/`：`guard.py` 守門員、`test_lock.py` 測試鎖、`shared.py` 兩者共用；
-  由 `.claude/settings.json` 用獨立的 Python 執行，不受專案的 `.venv` 影響，逾時就擋下；
+  由 `.claude/settings.json` 用獨立的 Python 執行，不會用到專案 `.venv` 裡的程式；
+  但 `.venv` 整個壞掉時 uv 會啟動不了，這時每個動作都會被擋下，不會放行。逾時也會擋下；
   紀錄在 `.git/claude-guard/`、`.claude/guard/`、`.claude/test-lock/`（不提交，AI 不可以改）
 - `.gitattributes`：換行一律 LF（Windows 批次檔 .bat、.cmd 用 CRLF），換行檢查會確認它在

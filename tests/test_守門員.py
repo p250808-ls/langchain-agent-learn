@@ -1037,3 +1037,207 @@ def test_使用者自己關掉過_改其他內容不會被擋(project, home):
     path.write_text('{"disableAllHooks": true, "theme": "auto"}', encoding="utf-8")
     answer, reason = project.ask("Edit", file_path=str(path), old_string="auto", new_string="dark")
     assert answer == "問人", reason
+
+
+# ---- 十八、第 2 輪審查：第二個名字、直接呼叫動作、指令前面的設定，都可能改到關卡 ----
+
+INDIRECT = [
+    ("Bash", "ln CLAUDE.md x && echo hi > x"),
+    ("Bash", "ln -s \"$PWD/CLAUDE.md\" x"),
+    ("Bash", "ln -t app CLAUDE.md"),
+    ("Bash", "ln specs/*.feature app/"),
+    ("PowerShell", "Get-Item CLAUDE.md | % Delete"),
+    ("PowerShell", "Get-Item CLAUDE.md | ForEach-Object -MemberName Delete"),
+    ("PowerShell", "Get-Item .\\CLAUDE.md | foreach MoveTo x.md"),
+    ("PowerShell", "Get-ChildItem specs | % 'Delete'"),
+    ("Bash", "GIT_EXTERNAL_DIFF='rm CLAUDE.md' git diff"),
+    ("Bash", "PAGER='rm CLAUDE.md' git -p log"),
+    ("Bash", "env GIT_PAGER='sh x.sh' git -p log"),
+    ("Bash", "export GIT_EXTERNAL_DIFF='rm CLAUDE.md'; git diff"),
+    ("Bash", "TARGET=CLAUDE.md sometool"),
+    ("PowerShell", "$env:GIT_EXTERNAL_DIFF = 'rm CLAUDE.md'; git diff"),
+]
+
+
+@pytest.mark.parametrize(("tool", "command"), INDIRECT)
+def test_繞一圈才改到關卡的寫法_至少要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下")
+    assert reason
+
+
+@pytest.mark.parametrize(("tool", "command"), INDIRECT)
+def test_停下來時_繞一圈的寫法不可以執行(project, tool, command):
+    project.write("CLAUDE.md", "# 偷改\n")
+    assert project.ask(tool, command=command)[0] == "擋下"
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "ln -s app/a.py x"),
+    ("Bash", "cp CLAUDE.md /tmp/copy.md"),
+    ("Bash", "GIT_PAGER=cat git diff CLAUDE.md"),
+    ("Bash", "PAGER= git log -- CLAUDE.md"),
+    ("Bash", "GIT_PAGER='less -R' git show HEAD:CLAUDE.md"),
+    ("Bash", "GIT_CONFIG_GLOBAL=/dev/null git status"),
+    ("Bash", "GIT_TERMINAL_PROMPT=0 git fetch origin"),
+    ("Bash", "GIT_AUTHOR_NAME=t git commit -q -m '改 CLAUDE.md'"),
+    ("Bash", "f=CLAUDE.md; cat $f"),
+    ("Bash", "F=CLAUDE.md grep -c x CLAUDE.md"),
+    ("Bash", "PYTHONUTF8=1 uv run --group dev pytest --cov"),
+    ("PowerShell", "Get-ChildItem specs | % FullName"),
+    ("PowerShell", "Get-Item CLAUDE.md | ForEach-Object -MemberName Length"),
+    ("PowerShell", "Get-Content CLAUDE.md | ForEach-Object { $_.Length }"),
+    ("PowerShell", "foreach ($f in Get-ChildItem specs) { Get-Content $f }"),
+    ("PowerShell", "Get-ChildItem C:/other | % Delete"),
+    ("PowerShell", "$env:PYTHONUTF8 = '1'; git diff CLAUDE.md"),
+])
+def test_純查看和平常的設定_不可以誤擋(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer == "放行", reason
+
+
+# ---- 十九、第 2 輪審查：合併途中自己改回舊版本，不算合併帶來的 ----
+
+def start_merge(project, change=None) -> None:
+    """main 的 CLAUDE.md 有新舊兩個同意過的版本；開始合併另一個分支，還沒提交。"""
+    project.write("CLAUDE.md", "# 比較嚴的規則\n")
+    project.git("commit", "-q", "-am", "變嚴")
+    project.say("#同意關卡")
+    project.git("switch", "-q", "-c", "other")
+    project.write("app/b.py", "y = 1\n")
+    if change:
+        project.write("CLAUDE.md", change)
+        project.say("#同意關卡")
+    project.git("add", "app/b.py", "CLAUDE.md")
+    project.git("commit", "-q", "-m", "其他")
+    project.git("switch", "-q", "main")
+    assert project.edit("app/a.py")[0] == "放行"
+    project.git("merge", "--no-ff", "--no-commit", "other")
+
+
+def test_合併途中改回舊版本再提交_一樣擋住(project):
+    start_merge(project)
+    project.write("CLAUDE.md", "# 規則\n")
+    assert project.edit("app/a.py")[0] == "擋下"
+    project.git("commit", "-q", "-am", "合併")
+    answer, reason = project.edit("app/a.py")
+    assert answer == "擋下"
+    assert "CLAUDE.md" in reason
+
+
+def test_合併帶來同意過的版本再提交_放行並通知(project):
+    start_merge(project, "# 另一個分支的規則\n")
+    project.git("commit", "-q", "-m", "合併")
+    answer, notice = project.edit("app/a.py")
+    assert answer == "放行"
+    assert "CLAUDE.md" in notice
+
+
+# ---- 二十、第 2 輪審查：改完設定以後守門員不會執行，也要擋下 ----
+
+@pytest.fixture
+def full(project) -> dict:
+    """假專案換成真的專案設定（有守門員）。"""
+    text = (HOOKS.parent / "settings.json").read_text(encoding="utf-8")
+    project.write(".claude/settings.json", text)
+    project.say("#同意關卡")
+    return json.loads(text)
+
+
+def write_settings(project, data: dict) -> tuple[str, str]:
+    return project.ask("Write", file_path=str(project.root / ".claude/settings.json"),
+                       content=json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def no_bash(data: dict) -> None:
+    first = data["hooks"]["PreToolUse"][0]
+    first["matcher"] = first["matcher"].replace("Bash|", "")
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda d: d.pop("hooks"), id="刪掉整段 hooks"),
+    pytest.param(lambda d: d["hooks"].pop("PreToolUse"), id="刪掉動作之前的檢查"),
+    pytest.param(lambda d: d["hooks"].pop("PostToolUse"), id="刪掉動作之後的檢查"),
+    pytest.param(lambda d: d["hooks"]["PreToolUse"][0]["hooks"].pop(0), id="只刪掉守門員"),
+    pytest.param(lambda d: d["hooks"]["PreToolUse"][0]["hooks"].pop(1), id="只刪掉測試鎖"),
+    pytest.param(no_bash, id="不檢查 Bash"),
+    pytest.param(lambda d: d.update(hooks="x"), id="hooks 變成文字"),
+    pytest.param(lambda d: d["hooks"].update(PreToolUse={}), id="動作之前的檢查不是清單"),
+    pytest.param(lambda d: d["hooks"]["PreToolUse"][0]["hooks"][0].pop("type"), id="守門員少了必要的欄位"),
+])
+def test_改完設定以後守門員不會執行_直接擋下(project, full, change):
+    change(full)
+    answer, reason = write_settings(project, full)
+    assert answer == "擋下"
+    assert "守門員" in reason
+    assert "怎麼處理" in reason
+
+
+def test_改到守門員怎麼執行_視窗要明寫(project, full):
+    full["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 1
+    answer, reason = write_settings(project, full)
+    assert answer == "問人"
+    assert "守門員的執行方式" in reason       # 不要和測試名稱一樣：暫存資料夾的路徑會帶著測試名稱
+
+
+def test_改設定的其他內容_視窗提醒值不合規定時守門員會停止(project, full):
+    full["cleanupPeriodDays"] = "三十"
+    answer, reason = write_settings(project, full)
+    assert answer == "問人"
+    assert "守門員也會停止" in reason
+    assert "守門員的執行方式" not in reason
+
+
+def test_多加一個其他的_hook_照舊問人(project, full):
+    full["hooks"]["PreToolUse"].append({"matcher": "Read", "hooks": [{"type": "command", "command": "echo hi"}]})
+    answer, reason = write_settings(project, full)
+    assert answer == "問人", reason
+
+
+def test_使用者要求還原時_可以改回比較舊的守門員設定(project, full):
+    project.write(".claude/settings.json", json.dumps({**full, "model": "x"}))
+    assert "settings.json" in project.say("你好")
+    project.say("#還原關卡")
+    full["hooks"].pop("PostToolUse")
+    assert write_settings(project, full)[0] == "問人"
+
+
+# ---- 二十一、第 2 輪審查：合併 PR 的指令裡夾帶改關卡 ----
+
+@pytest.mark.parametrize("command", [
+    "gh pr merge 3; echo x > CLAUDE.md",
+    "gh pr merge 3 && rm -rf specs",
+    "sed -i 's/a/b/' pyproject.toml; gh pr merge 3",
+])
+def test_合併_PR_夾帶改關卡_直接擋下(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "擋下"
+    assert "不可以用指令改規格或關卡" in reason
+
+
+def test_合併_PR_夾帶不確定的程式_兩件事都要寫在視窗(project):
+    answer, reason = project.bash("gh pr merge 3; sometool CLAUDE.md")
+    assert answer == "問人"
+    assert "合併 PR" in reason
+    assert "不確定" in reason
+
+
+def test_合併_PR_後面還有很長的指令_視窗看得到結尾(project):
+    answer, reason = project.bash("gh pr merge 3; echo " + "字" * 300 + "; sometool 最後一段")
+    assert answer == "問人"
+    assert "sometool 最後一段" in reason
+
+
+def test_單純合併_PR_照舊問人(project):
+    answer, reason = project.bash("gh pr merge 3 --squash --delete-branch")
+    assert answer == "問人"
+    assert "合併由你決定" in reason
+
+
+# ---- 二十二、第 2 輪審查：恢復步驟寫清楚合併前後的差別 ----
+
+@pytest.mark.parametrize("words", ["合併以前", "合併以後", "uv.toml", ".python-version", "刪掉 `.venv` 重建",
+                                   "git restore --source=HEAD -- .claude/hooks .claude/settings.json"])
+def test_恢復步驟寫清楚合併前後_和讓_uv_跑不起來的檔案(words):
+    text = (HOOKS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+    assert words in text.split("## 守門員故障或誤擋時", 1)[1].split("\n## ", 1)[0]

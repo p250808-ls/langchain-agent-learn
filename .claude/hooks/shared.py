@@ -337,6 +337,46 @@ def command_part(tokens: list[str]) -> list[str]:
     return tokens
 
 
+# 這些環境變數的內容會被當成程式執行：GIT_PAGER='rm 檔名' git log 真的會執行 rm
+RUNS_PROGRAM = re.compile(
+    r"^(GIT_(EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|SSH|SSH_COMMAND|ASKPASS|PROXY_COMMAND|EXEC_PATH|CONFIG\w*)|"
+    r"(GH_|MAN)?PAGER|(GH_)?(EDITOR|BROWSER)|VISUAL|SSH_ASKPASS|LESSOPEN|LESSCLOSE|BASH_ENV|ENV|PROMPT_COMMAND|"
+    r"LD_PRELOAD)$")
+# PowerShell 的「| % 名稱」：只是讀出這些資料；其他名稱（Delete、MoveTo……）可能是動作
+PROPERTIES = set("""name fullname basename extension directory directoryname length count line linenumber path
+    filename pattern matches value key id mode lastwritetime creationtime exists parent root tostring trim split
+    tolower toupper replace substring""".split())
+
+
+def variables(part: list[str]) -> list[tuple[str, str]]:
+    """指令前面、export、env 或 PowerShell 的 $env: 設定的環境變數：（名稱, 內容）。"""
+    words, found = unmask(part), []
+    given = re.match(r"^\$env:(\w+)\s*=\s*(.*)$", " ".join(words), re.S | re.I)
+    if given:
+        return [(given.group(1).upper(), given.group(2))]
+    for word in words:
+        pair = re.match(r"^([A-Za-z_]\w*)=(.*)$", word, re.S)
+        if pair:
+            found.append((pair.group(1), pair.group(2)))
+        elif word not in SHELL_WORDS | SHELL_ENDS | {"export", "declare"} and not word.startswith("-"):
+            break
+    return found
+
+
+def runs_program(name: str, value: str) -> bool:
+    """這個環境變數會叫別的程式執行嗎？內容是空的、數字，或只是查看的程式（cat、less）不算。"""
+    return bool(RUNS_PROGRAM.match(name)) and not (
+        not value or value.isdigit() or value.lower() in NOWHERE or only_looks(value, "Bash"))
+
+
+def member_action(args: list[str]) -> bool:
+    """PowerShell 的「| % Delete」：直接叫每個檔案做一個動作，不是只讀出資料。"""
+    if not args or program(args[0]) not in ("%", "foreach-object", "foreach"):
+        return False
+    words = [a for a in args[1:] if not a.startswith("-") and not a.isdigit()]
+    return bool(words) and words[0].lower() not in PROPERTIES
+
+
 def after_options(args: list[str], with_value: set[str]) -> list[str]:
     i = 0
     while i < len(args) and args[i].startswith("-"):
@@ -481,7 +521,7 @@ def listed(tokens: list[str], cwd: Path, scope: Scope) -> bool:
     words = [a for a in args if not a.startswith("-")]
     if name == "find":
         return find_touches(args, cwd, scope)
-    if name in ("ls", "tree", "dir", "get-childitem", "gci"):
+    if name in ("ls", "tree", "dir", "get-childitem", "gci", "get-item", "gi"):
         words = words or ["."]
     elif name in ("for", "foreach"):
         words = args[args.index("in") + 1:] if "in" in args else []
@@ -543,6 +583,8 @@ def copied(name: str, args: list[str], cwd: Path, scope: Scope) -> int:
     if not dest and words:
         dest = words.pop()
     level = written(words, cwd, scope) if name in MOVERS else OK
+    if name == "ln" and words:               # 幫檔案取第二個名字：之後改新名字，原本的檔案也會變
+        level = min(ASK, written(words, cwd, scope))
     if not dest:
         return max(level, LOOSE)
     folder = dest.endswith("/") or (not SPECIAL.search(dest) and to_path(expand_known(dest, cwd), cwd).is_dir())
@@ -917,6 +959,15 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
         now = BLOCK if scope.sender else OK
         for here in spots:
             now = max([now, *[touch(o, here, scope) for o in outs], judge_program(args, here, scope, bodies, ins)])
+        for name, value in variables(part):
+            if runs_program(name, value):    # 真的會執行：照指令檢查，看不出來也要問人
+                now = max(now, judge_text(value, "Bash", spots[0], scope, depth + 1),
+                          ASK if scope.guards_gates() else OK)
+            elif scope.mention.search(norm(value)) and not part_only_looks(part):
+                now = max(now, ASK)          # 檔名放在前面的設定裡，交給後面的程式
+        if member_action(args):
+            scope.unsure = True
+            now = max(now, ASK if scope.mention.search(norm(text)) else OK)
         if lost and now == OK and (outs or (args and program(args[0]) in WRITERS | COPIERS)):
             now = LOOSE                      # 不知道現在在哪個資料夾
         level = max(level, now)
@@ -972,7 +1023,7 @@ def only_looks(cmd: str, shell: str) -> bool:
 
 def part_only_looks(part: list[str]) -> bool:
     args, outs, _ = redirects(command_part(part))
-    if outs:
+    if outs or member_action(args) or any(runs_program(*pair) for pair in variables(part)):
         return False
     if not args:
         return True

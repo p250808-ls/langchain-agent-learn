@@ -10,7 +10,7 @@ CLAUDE.md、這個守門員本身）是防止改 A 壞 B 的機制。AI 如果�
   - 不確定會不會改到的程式，指令裡又提到規格或關卡 → 問人。
   - 合併 PR、一次改掉整個資料夾的 git 指令 → 問人。
   - 用指令、排程或別的對話送出使用者的關鍵字，或用指令另開 Claude → 直接擋下。
-  - 在設定檔寫入「關掉所有守門員」，或把設定檔改成壞掉的格式 → 直接擋下。
+  - 在設定檔寫入「關掉所有守門員」、拿掉守門員的設定，或把設定檔改成壞掉的格式 → 直接擋下。
 二、比對內容（每個動作的前後、使用者送出訊息時、這一輪結束時）
   - 記得「使用者同意過的版本」。內容不一樣就擋住後續的修改，直到使用者自己打 #同意關卡 或 #還原關卡。
     所以不管用什麼方式改（先寫一支程式再執行、背景程式……），都會被發現，後面也做不下去。
@@ -276,7 +276,57 @@ def read_settings(text: str) -> dict:
     return data
 
 
-def settings_problem(data: dict, target: Path, path: str) -> str:
+GUARD_SCRIPT = re.compile(r"\.claude/hooks/([\w-]+\.py)")
+NO_GUARD = ("改完以後，設定檔會少掉守門員或測試鎖的一部分，它們就不會執行了，所以直接擋下。\n"
+            "怎麼處理：\n"
+            "- 你沒有要拿掉它們 → 不用做任何事。請 AI 保留這些設定，只改其他地方。\n"
+            "- 守門員壞了或擋錯了 → 不用拿掉它，照 CLAUDE.md〈守門員故障或誤擋時〉恢復。\n"
+            "- 你真的想拿掉 → AI 不可以代勞，只能你自己用記事本改設定檔。\n少掉的是：")
+WAY = "⚠️ 這次會動到守門員的執行方式（例如等待時間、執行的指令）。不確定就拒絕。\n"
+STRICT = "提醒：設定檔只要有一個內容不合規定，Claude Code 可能整份都不讀，守門員也會停止。改完請重開 Claude Code 確認。"
+
+
+def guard_hooks(settings: dict) -> dict[tuple[str, str], list[tuple[set[str], dict]]]:
+    """設定檔裡，守門員和測試鎖在什麼時候執行：（時機, 程式）→ [(檢查哪些工具, 設定)]。寫法不合規定的不算。"""
+    found: dict[tuple[str, str], list[tuple[set[str], dict]]] = {}
+    hooks = settings.get("hooks")
+    for when, entries in (hooks if isinstance(hooks, dict) else {}).items():
+        for entry in entries if isinstance(entries, list) else []:
+            inner = entry.get("hooks") if isinstance(entry, dict) else None
+            for hook in inner if isinstance(inner, list) else []:
+                command = hook.get("command") if isinstance(hook, dict) and hook.get("type") == "command" else None
+                script = GUARD_SCRIPT.search(command) if isinstance(command, str) else None
+                if script:
+                    tools = set(str(entry.get("matcher") or "*").split("|"))
+                    found.setdefault((when, script.group(1)), []).append((tools, hook))
+    return found
+
+
+def missing_guard(old: dict, now: dict) -> str:
+    """改完以後少了哪些守門員的設定；沒有少就回傳空的。"""
+    before, after = guard_hooks(old), guard_hooks(now)
+    lost = []
+    for (when, script), entries in before.items():
+        tools = set().union(*(t for t, _ in entries))
+        kept = set().union(*(t for t, _ in after.get((when, script), [])))
+        if not kept:
+            lost.append(f"{when} 的 {script}")
+        elif "*" not in kept and tools - kept:
+            lost.append(f"{when} 的 {script} 不再檢查 {'、'.join(sorted(tools - kept))}")
+    return "；".join(lost)
+
+
+def settings_note(data: dict, target: Path) -> str:
+    """確認視窗裡，改設定檔要特別提醒的話。"""
+    before = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
+    try:
+        same = guard_hooks(read_settings(before)) == guard_hooks(read_settings(proposed(data, before)))
+    except ValueError:                       # 原本就壞了，沒得比
+        same = True
+    return "\n" + ("" if same else WAY) + STRICT
+
+
+def settings_problem(data: dict, target: Path, path: str, restoring: bool = False) -> str:
     """改完的設定檔會關掉守門員，或格式會壞掉嗎？沒問題就回傳空的。"""
     before = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
     edits = [] if "content" in data else data.get("edits") or [data]
@@ -296,7 +346,10 @@ def settings_problem(data: dict, target: Path, path: str) -> str:
         old = {}
     turned_on = now.get(SWITCH, False) is not False and now[SWITCH] != old.get(SWITCH)
     removed = old.get(SWITCH) is False and SWITCH not in now
-    return SWITCH_OFF if turned_on or removed else ""
+    if turned_on or removed:
+        return SWITCH_OFF
+    lost = "" if restoring else missing_guard(old, now)      # 使用者要求還原時，舊版本可能本來就比較少
+    return NO_GUARD + lost if lost else ""
 
 
 def switch_level(cmd: str, shell: str, cwd: Path, project: Path) -> int:
@@ -324,8 +377,17 @@ class Answer:
 
 
 def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
-    if merges_pr(cmd, shell):
-        return Answer("ask", "AI 想合併 PR：\n" + clip(cmd) + "\n合併由你決定：請先看過 PR 的場景和中文報表再同意。")
+    """先看有沒有該擋的，再看是不是合併 PR：同一個指令裡夾帶改關卡，不可以只問要不要合併。"""
+    answer = decide_parts(cmd, shell, cwd, project, protected, restoring)
+    if answer.level == "deny" or not merges_pr(cmd, shell):
+        return answer
+    shown = cmd if len(cmd) <= 1500 else cmd[:700] + "\n……中間省略……\n" + cmd[-700:]
+    more = "\n\n同一個指令裡還有另一件事：\n" + answer.reason if answer.level else ""
+    return Answer("ask", "AI 想合併 PR：\n" + shown + "\n合併由你決定：請先看過 PR 的場景和中文報表再同意。" + more,
+                  answer.promise)
+
+
+def decide_parts(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
     lock = lock_command(cmd, shell, cwd, project)
     if lock:
         name, args, folder = lock
@@ -358,7 +420,8 @@ def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: se
                       + "\n這可能把規格或關卡改回舊的版本，請確認 AI 的理由再同意。")
     if level == ASK:
         hint = "可能動到：" + names(scope.hits) + "\n" if scope.hits else ""
-        return Answer("ask", "AI 想執行的程式提到規格或關卡，守門員不確定它會不會改到：\n" + excerpt(cmd) + "\n" + hint
+        return Answer("ask", "AI 想執行的指令提到規格或關卡，或會叫別的程式執行，守門員不確定它會不會改到：\n"
+                      + excerpt(cmd) + "\n" + hint
                       + "請確認 AI 的理由再同意。就算同意了，只要真的改到，後面的修改還是會先停下來問你。")
     return Answer()
 
@@ -373,17 +436,19 @@ def proposed(data: dict, before: str) -> str:
     return before
 
 
-def decide_edit(data: dict, cwd: Path, project: Path) -> Answer:
+def decide_edit(data: dict, cwd: Path, project: Path, restoring: bool = False) -> Answer:
     path = data.get("file_path") or data.get("notebook_path") or ""
     target = to_path(path, cwd)
     rel = relative(target.resolve(), project.resolve()) or relative(target, project)
     known = [path, target.as_posix(), rel or ""]                 # 捷徑或特別的寫法，也要看實際指到哪裡
     if any(RECORD.search(norm(p)) for p in known):
         return Answer("deny", f"{path} 是守門員或測試鎖的紀錄，只能由它們自己寫。AI 不可以改，使用者同意也不行。")
+    note = ""
     if any(SETTINGS_FILE.search(norm(p)) for p in [*known, target.resolve().as_posix()]):
-        problem = settings_problem(data, target, path)
+        problem = settings_problem(data, target, path, restoring)
         if problem:
             return Answer("deny", problem)
+        note = settings_note(data, target)
     promise = {rel: ""} if rel else {}
     if any(SPEC.search(norm(p)) for p in known):
         return Answer("ask", f"AI 想修改規格或設計檔 {path}。規格和設計只能由你決定：請先看 AI 說明要改什麼、為什麼。"
@@ -395,7 +460,7 @@ def decide_edit(data: dict, cwd: Path, project: Path) -> Answer:
         return Answer("ask", f"AI 想直接修改套件鎖定檔 {path}：\n"
                       + package_changes(before, proposed(data, before), target.name), promise)
     return Answer("ask", f"AI 想修改給 AI 的規則或自動檢查的設定 {path}。"
-                         "這會影響「改 A 壞 B」的防線，請確認 AI 的理由再同意。", promise)
+                         "這會影響「改 A 壞 B」的防線，請確認 AI 的理由再同意。" + note, promise)
 
 
 def decide(event: dict, project: Path, protected: set[str], restoring: bool = False) -> Answer:
@@ -407,7 +472,7 @@ def decide(event: dict, project: Path, protected: set[str], restoring: bool = Fa
                               restoring)
     if speaks_for_user(tool, data):
         return Answer("deny", ONLY_YOU)
-    return decide_edit(data, cwd, project) if tool in EDIT_TOOLS else Answer()
+    return decide_edit(data, cwd, project, restoring) if tool in EDIT_TOOLS else Answer()
 
 
 # ---- 紀錄：使用者同意過的版本 ----
@@ -500,6 +565,13 @@ def version_at(project: Path, commit: str, name: str) -> str:
     return fingerprint(shown.stdout) if shown.returncode == 0 else ABSENT
 
 
+def parents(project: Path, commit: str) -> list[str]:
+    """這個提交是從哪些提交合併來的。"""
+    shown = subprocess.run(["git", "rev-parse", f"{commit}^@"], cwd=project, capture_output=True, text=True,
+                           check=False)
+    return shown.stdout.split() if shown.returncode == 0 else []
+
+
 def head_steps(project: Path) -> list[tuple[str, str, str]]:
     """git 自己記的「HEAD 去過哪裡」：（從哪個提交, 到哪個提交, 做了什麼）。"""
     folders = git_folders(project)
@@ -517,10 +589,16 @@ def moved_by_git(project: Path, changed: list[str], before: dict[str, str], seen
     if not steps:
         return False
     for old, new, what in steps:
-        if re.match(r"(checkout:|merge |pull\b|commit \(merge\):)", what):
+        if re.match(r"(checkout:|merge |pull\b)", what):
             continue
         if not what.startswith("commit"):    # reset、rebase……：看不出來，問使用者
             return False
+        if what.startswith("commit (merge)"):     # 合併到一半自己提交：內容要和合併的其中一邊一樣
+            sides = parents(project, new)
+            if any(version_at(project, new, name) not in [version_at(project, side, name) for side in sides]
+                   for name in changed):
+                return False
+            continue
         for name in changed:
             if version_at(project, new, name) not in (version_at(project, old, name), before.get(name, ABSENT)):
                 return False
