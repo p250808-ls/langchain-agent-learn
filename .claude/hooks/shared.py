@@ -57,7 +57,7 @@ PERL_IN_PLACE = re.compile(r"^-[0-9acdlnpstTuUvwWX]*i")
 SED_WRITES = re.compile(r"(?:^|[\s;{}!$\d]|/[gpiIeEmM\d]*)[wW]\s+([^\s;}]+)")          # sed 的 w 檔名
 SED_RUNS = re.compile(r"/[gpiImM\d]*e\s*(?:$|[;}\n])|^\s*e\s")                          # sed 的 e：執行指令
 AWK_WRITES = re.compile(r">(?!=?\s*\d)|system|\|\s*[\"&]|\"\s*\|")
-VERSION_OPTIONS = {"--version", "-V", "-v", "-version", "--help", "-h"}
+VERSION_OPTIONS = {"--version", "-V", "--help", "-h"}          # 沒有 -v：很多程式的 -v 是「顯示詳細結果」
 HAS_VERSION = {"claude", "uv", "uvx", "npm", "npx", "git", "gh", "gitleaks", "ruff", "pytest", "pnpm", "yarn"}
 # 檢查工具：只讀專案，除非叫它自動修正，或把結果檔指到規格、關卡
 CHECKERS = {"pytest", "ruff", "mutmut", "bandit", "pip-audit", "zizmor", "gitleaks", "semgrep", "biome", "eslint",
@@ -867,9 +867,13 @@ def downloads(name: str, rest: list[str], cwd: Path, scope: Scope) -> int:
 
 
 def version_only(name: str, rest: list[str]) -> bool:
-    """只是問版本或看說明（claude --version、py -3.12 --version）。"""
-    return (bool(rest) and all(a.startswith("-") for a in rest) and rest[-1] in VERSION_OPTIONS
-            and (name in HAS_VERSION or bool(INTERPRETER.match(name))))
+    """整個指令只有「程式＋一個看版本或看說明的選項」（claude --version）。多了別的就照一般規則判斷：
+    python "-c程式" -h 會真的執行那段程式。例外只有兩種完整的寫法：py -3.12 --version 和 node -v。"""
+    if name == "py" and len(rest) == 2 and re.fullmatch(r"-\d+(\.\d+)?", rest[0]) and rest[1] == "--version":
+        return True
+    if name == "node" and rest == ["-v"]:
+        return True
+    return len(rest) == 1 and rest[0] in VERSION_OPTIONS and (name in HAS_VERSION or bool(INTERPRETER.match(name)))
 
 
 def awk_reads(rest: list[str]) -> bool:
@@ -1313,7 +1317,7 @@ PASTED = re.compile(r"<pasted_content\b[^>]*>.*?(</pasted_content\b[^>]*>|\Z)", 
 
 def keywords(prompt: str) -> tuple[set[str], str]:
     """使用者自己打在訊息最開頭的關鍵字（可以連續打幾個），和後面剩下的字。貼上的、句子中間提到的都不算。"""
-    text, found = PASTED.sub("", prompt).lstrip(), set()
+    text, found = PASTED.sub("\n", prompt).lstrip(), set()       # 換成換行：不可以讓前後的字接成關鍵字
     while True:
         word = next((k for k in (AGREE, RESTORE, UNLOCK_TESTS) if text.startswith(k)), None)
         after = text[len(word):] if word else ""

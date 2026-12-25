@@ -1326,6 +1326,73 @@ def test_規則檔寫明繞過的寫法列不完():
         assert words in section
 
 
+# ---- 二十四、資安審查：只有「程式＋一個看版本或看說明的選項」才算無害 ----
+
+NOT_VERSION = [
+    ("Bash", "python \"-copen('CLAUDE.md','a').write('x')\" -h"),            # 程式黏在 -c 後面，真的會執行
+    ("Bash", "python \"-copen('CLAUDE.md','a').write('x')\" -V"),
+    ("Bash", "python -c \"-open('CLAUDE.md','a').write('x')\" --version"),   # 程式本身用減號開頭
+    ("Bash", "uv run python \"-copen('CLAUDE.md','a').write('x')\" -h"),
+    ("Bash", "node \"--eval=require('fs').writeFileSync('CLAUDE.md','x')\" --version"),
+    ("PowerShell", "python \"-copen('CLAUDE.md','a').write('x')\" -h"),
+    ("Bash", "pytest --junitxml=CLAUDE.md -v"),                              # -v 是顯示詳細結果，不是問版本
+    ("Bash", "uv run pytest --junitxml=CLAUDE.md -v"),
+    ("Bash", "pytest --basetemp=specs -v"),
+    ("Bash", "ruff --output-file=CLAUDE.md --version"),
+]
+
+
+@pytest.mark.parametrize(("tool", "command"), NOT_VERSION)
+def test_問版本的指令夾帶別的內容_提到關卡至少要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下")
+    assert reason
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    *NOT_VERSION, ("Bash", "python \"-cprint(1)\" -h"), ("Bash", "python -v"),
+    # 兩個例外只認完整的寫法，多一個字就不算
+    ("Bash", "py -3.12 \"-cprint(1)\" --version"), ("Bash", "py \"-3.12 -cprint(1)\" --version"),
+    ("Bash", "py -3.12 -v"), ("Bash", "python -3.12 --version"),
+    ("Bash", "node -v x.js"), ("Bash", "node \"-e1\" -v")])
+def test_停下來時_問版本的指令夾帶別的內容_不可以執行(project, tool, command):
+    project.write("CLAUDE.md", "# 偷改\n")
+    assert project.ask(tool, command=command)[0] == "擋下"
+
+
+@pytest.mark.parametrize("command", [
+    "python --version", "python -V", "python3 --help", "node --version", "py --version", "pytest --version",
+    "py -3.12 --version", "py -3 --version", "node -v", "uv --version", "uv run pytest --version",
+    "claude --version", "claude --help", "gh --version", "git --version"])
+def test_停下來時_單純問版本或看說明_照常放行(project, command):
+    project.write("CLAUDE.md", "# 偷改\n")
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+SPLIT = "<pasted_content></pasted_content>"
+
+
+@pytest.mark.parametrize("prompt", [f"#同{SPLIT}意關卡", f"#{SPLIT}同意關卡", f"#同意{SPLIT}關卡 好"])
+def test_關鍵字中間夾貼上標記_不算使用者同意(project, prompt):
+    project.write("CLAUDE.md", "被改了\n")
+    project.edit("app/a.py")
+    project.say(prompt)
+    assert project.edit("app/a.py")[0] == "擋下"
+
+
+@pytest.mark.parametrize("prompt", [f"#解鎖{SPLIT}測試 tests/test_a.py", f"#還原{SPLIT}關卡"])
+def test_關鍵字中間夾貼上標記_也不算解鎖或還原(prompt):
+    assert guard.keywords(prompt)[0] == set()
+
+
+@pytest.mark.parametrize("prompt", [
+    "<pasted_content id=\"1\">說明</pasted_content id=\"1\">\n#同意關卡",
+    "#同意關卡<pasted_content id=\"1\">說明</pasted_content id=\"1\">"])
+def test_使用者自己打的完整關鍵字_旁邊有貼上的內容也算(prompt):
+    assert guard.keywords(prompt)[0] == {"#同意關卡"}
+
+
 # ---- 二十二、第 2 輪審查：恢復步驟寫清楚合併前後的差別 ----
 
 @pytest.mark.parametrize("words", ["合併以前", "合併以後", "uv.toml", ".python-version", "刪掉 `.venv` 重建",
