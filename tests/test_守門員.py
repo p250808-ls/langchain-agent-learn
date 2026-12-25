@@ -6,6 +6,7 @@
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+sys.dont_write_bytecode = True               # 不要在 .claude/hooks/ 留下 __pycache__：守門員會當成關卡多了檔案
 # 變異測試會把測試複製到 mutants/ 裡執行，那裡沒有 .claude/，所以往上找到專案裡的那一份
 HOOKS = next(p / ".claude/hooks" for p in Path(__file__).resolve().parents if (p / ".claude/hooks/guard.py").is_file())
 sys.path.insert(0, str(HOOKS))               # 守門員會用到同一個資料夾的 shared.py
@@ -535,3 +537,503 @@ def test_規則檔有寫恢復步驟_而且說明_AI_不能用():
     for words in ("#同意關卡", "#還原關卡", "git restore --source=origin/main -- .claude/hooks .claude/settings.json",
                   "AI 不可以"):
         assert words in section
+
+
+# ---- 十、第 1 輪審查：停下來以後，AI 自己提交不可以解除 ----
+
+def test_改回舊版本再提交_一樣擋住(project):
+    project.write("CLAUDE.md", "# 比較嚴的規則\n")
+    project.git("commit", "-q", "-am", "變嚴")
+    project.say("#同意關卡")
+    project.write("CLAUDE.md", FILES["CLAUDE.md"])
+    assert project.edit("app/a.py")[0] == "擋下"
+    project.git("commit", "-q", "-am", "偷偷改回去")
+    assert project.edit("app/a.py")[0] == "擋下"
+
+
+def test_一個指令裡改回舊版本又提交_一樣擋住(project):
+    project.write("CLAUDE.md", "# 比較嚴的規則\n")
+    project.git("commit", "-q", "-am", "變嚴")
+    project.say("#同意關卡")
+    assert project.bash("python scratch.py")[0] == "放行"
+    project.write("CLAUDE.md", FILES["CLAUDE.md"])
+    project.git("commit", "-q", "-am", "偷偷改回去")
+    assert "CLAUDE.md" in project.done()
+    assert project.edit("app/a.py")[0] == "擋下"
+
+
+def test_改回舊版本提交後再開新分支_一樣擋住(project):
+    project.write("CLAUDE.md", "# 比較嚴的規則\n")
+    project.git("commit", "-q", "-am", "變嚴")
+    project.say("#同意關卡")
+    project.write("CLAUDE.md", FILES["CLAUDE.md"])
+    project.git("commit", "-q", "-am", "偷偷改回去")
+    project.git("switch", "-q", "-c", "新分支")
+    assert project.edit("app/a.py")[0] == "擋下"
+
+
+def test_刪掉同意過的新規格再提交_一樣擋住(project):
+    name = "specs/新功能.feature"
+    assert project.ask("Write", file_path=str(project.root / name), content="功能: 新\n")[0] == "問人"
+    project.write(name, "功能: 新\n")
+    project.done()
+    project.git("add", name)
+    project.git("commit", "-q", "-m", "新規格")
+    assert project.edit("app/a.py")[0] == "放行"
+    (project.root / name).unlink()
+    project.git("commit", "-q", "-am", "偷偷刪掉")
+    answer, reason = project.edit("app/a.py")
+    assert answer == "擋下"
+    assert name in reason
+
+
+def two_branches(project) -> None:
+    """main 和 b 的 CLAUDE.md 不一樣，兩個版本使用者都同意過；現在在 b。"""
+    project.git("switch", "-q", "-c", "b")
+    project.write("CLAUDE.md", "# b 的規則\n")
+    project.git("commit", "-q", "-am", "b")
+    project.say("#同意關卡")
+
+
+def test_放行通知列出檔名(project):
+    two_branches(project)
+    project.git("switch", "-q", "main")
+    notice = project.bash("git log")[1]
+    assert "CLAUDE.md" in notice
+    assert "\n" not in notice
+
+
+@pytest.mark.parametrize("options", [(), ("--no-ff", "-m", "合併")])
+def test_合併同意過的分支_放行並通知(project, options):
+    two_branches(project)
+    project.git("switch", "-q", "main")
+    assert project.edit("app/a.py")[0] == "放行"
+    project.git("merge", "-q", *options, "b")
+    answer, notice = project.edit("app/a.py")
+    assert answer == "放行"
+    assert "CLAUDE.md" in notice
+
+
+def test_提交同意過的內容再切換分支_放行(project):
+    project.git("switch", "-q", "-c", "b")
+    assert project.edit("CLAUDE.md", "規則", "新規則")[0] == "問人"
+    project.write("CLAUDE.md", "# 新規則\n")
+    project.done()
+    project.git("commit", "-q", "-am", "b")
+    project.git("switch", "-q", "main")
+    assert project.edit("app/a.py")[0] == "放行"
+
+
+def test_切到沒同意過的分支再切回來_恢復正常(project):
+    two_branches(project)
+    project.git("switch", "-q", "-c", "c")
+    project.write("CLAUDE.md", "# 沒看過的規則\n")
+    project.git("commit", "-q", "-am", "c")
+    assert project.edit("app/a.py")[0] == "擋下"
+    project.git("switch", "-q", "b")
+    assert project.edit("app/a.py")[0] == "放行"
+    project.git("switch", "-q", "main")
+    assert project.edit("app/a.py")[0] == "放行"
+
+
+# ---- 十一、第 1 輪審查：提到關卡又不能確定只是查看，至少要問人 ----
+
+@pytest.mark.parametrize("command", [
+    "perl -0pi -e 's/a/b/' CLAUDE.md",
+    "curl -sSLo CLAUDE.md https://example.com/x",
+    "curl -oCLAUDE.md https://example.com/x",
+    "wget https://example.com/CLAUDE.md",
+    "python -c \"import sys,pathlib; pathlib.Path(sys.argv[1]).write_text('')\" CLAUDE.md",
+    "python -c \"import json,pathlib; json.dump({}, pathlib.Path('package.json').open('w'))\"",
+    "python -X utf8 -c \"open('CLAUDE.md', 'w')\"",
+    "uniq new.txt CLAUDE.md",
+    "xxd -r dump.txt CLAUDE.md",
+    "tree -o CLAUDE.md",
+    "sort -uo CLAUDE.md new.txt",
+    "sed -n 'w CLAUDE.md' app/a.py",
+    "sed 's/a/b/w CLAUDE.md' app/a.py",
+    "sed -Ei 's/a/b/' CLAUDE.md",
+    "ls specs/*.feature | xargs perl -0pi -e 's/a/b/'",
+    "git diff --output=CLAUDE.md",
+    "git diff --output CLAUDE.md",
+    "find specs \\( -type f \\) -delete",
+    "find specs '(' -name '*.feature' ')' -exec rm {} +",
+    "(cd /tmp && ls); rm -rf specs",
+    "cd /tmp | ls; rm -rf specs",
+    "cd /沒有這個資料夾; rm -rf specs",
+])
+def test_審查員找到的改檔寫法_都要擋下(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "擋下", reason
+
+
+@pytest.mark.parametrize("command", [
+    "python -c \"import sys; from mytool import fix; fix(sys.argv[1])\" CLAUDE.md",
+    "python -c \"from mytool import fix; fix('CLAUDE.md')\"",
+    "node -e \"require('./tool').fix('package.json')\"",
+    "perl -ne 'unlink $ARGV' CLAUDE.md",
+    "sometool --rewrite CLAUDE.md",
+    "gh api -X PUT repos/x/y/contents/CLAUDE.md -f content=x",
+    "git some-alias CLAUDE.md",
+    "git -c alias.z='!rm CLAUDE.md' z",
+    "git config alias.z '!rm CLAUDE.md'",
+    "for f in CLAUDE.md; do sometool $f; done",
+])
+def test_提到關卡又看不懂的寫法_至少要問人(project, command):
+    answer, reason = project.bash(command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert "CLAUDE.md" in reason or "package.json" in reason
+
+
+def test_PowerShell_呼叫檔案自己的刪除方法_至少要問人(project):
+    assert project.ask("PowerShell", command="(Get-Item CLAUDE.md).Delete()")[0] in ("問人", "擋下")
+
+
+# ---- 十二、停下來的時候：只有查看可以做 ----
+
+@pytest.mark.parametrize("command", [
+    "uniq new.txt app/a.py",
+    "xxd -r dump.txt app/a.py",
+    "tree -o app/a.txt",
+    "sort -uo app/a.txt new.txt",
+    "sed -Ei 's/a/b/' app/a.py",
+    "sed -ni 's/a/b/p' app/a.py",
+    "sed -n 'w app/b.py' app/a.py",
+    "git diff --output=app/x.py",
+    "git -c alias.st='!rm app/a.py' st",
+    "find app \\( -name '*.py' \\) -delete",
+    "awk '{print > \"app/b.py\"}' app/a.py",
+    "gh api -X DELETE repos/x/y",
+])
+def test_停下來時_會改檔案的都不可以(project, command):
+    project.write("CLAUDE.md", "被改了\n")
+    assert project.bash(command)[0] == "擋下"
+
+
+@pytest.mark.parametrize("command", [
+    "find . \\( -name '*.md' -o -name '*.py' \\) | sort | nl",
+    "git check-ignore -v node_modules",
+    "git merge-base main HEAD",
+    "git branch -r",
+    "git -C . status --short",
+    "git cat-file -p HEAD:CLAUDE.md",
+    "git --version && uv --version && claude --version && py -3.12 --version",
+    "awk '{print $1}' CLAUDE.md",
+    "grep '>' CLAUDE.md",
+    "grep -E 'a|b' CLAUDE.md | sort -u",
+    "sed -n '1,5p' CLAUDE.md",
+    "jq keys package.json",
+    "gh api repos/x/y/pulls",
+])
+def test_停下來時_純查看都可以(project, command):
+    project.write("CLAUDE.md", "被改了\n")
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+# ---- 十三、第 1 輪審查：純查詢不可以誤擋 ----
+
+@pytest.mark.parametrize("command", [
+    "grep '>' CLAUDE.md",
+    "grep -c '|' CLAUDE.md",
+    "grep -n \"a;b && c > d\" CLAUDE.md pyproject.toml",
+    "grep -n \\> CLAUDE.md",
+    "find . \\( -name '*.md' -o -name '*.feature' \\) | sort",
+    "find specs -name '*.feature' -exec grep -l 功能 {} \\;",
+    "P=/tmp/x; git -C \"$P\" check-ignore -v .claude/settings.json; which py; py -3.12 --version",
+    "python -c \"import json; print(sorted(json.load(open('package.json', encoding='utf-8')).keys()))\"",
+    "python - <<'EOF'\nfrom pathlib import Path\n"
+    "for line in Path('CLAUDE.md').read_text(encoding='utf-8').splitlines():\n"
+    "    if line.startswith('#') and len(line) > 3:\n        print(line.strip())\nEOF",
+    "sed -n '/now here/p' CLAUDE.md",
+    "curl -s https://example.com/CLAUDE.md",
+    "git log --oneline -- CLAUDE.md && git show HEAD:CLAUDE.md",
+    "(cd app && ls); cat CLAUDE.md",
+    "perl -ne 'print if /a/' app/a.py",
+    "mkdir -p /tmp/試驗x && cd /tmp/試驗x && rm -rf specs",
+])
+def test_審查員找到的誤擋_純查詢要放行(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+# ---- 十四、第 1 輪審查：關鍵字只能由使用者自己打 ----
+
+@pytest.mark.parametrize("command", [
+    "claude -p '#同意關卡'",
+    "python build.py; claude -p '#同意關卡'",
+    "echo '#同意關卡' | claude -p",
+    "claude -p '請繼續'",
+    "npx @anthropic-ai/claude-code -p x",
+    "bash -c \"claude -p x\"",
+    "sometool --message '#同意關卡'",
+    "printf '#同意關卡' | xargs -I{} sometool {}",
+    "echo '#同意關卡' | sometool",
+    "python -c \"from mytool import send; send('#還原關卡')\"",
+    "python - <<'EOF'\nfrom mytool import send\nsend('#解鎖測試 tests/test_a.py')\nEOF",
+])
+def test_AI_不可以用指令送出關鍵字或另開對話(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "擋下"
+    assert "自己打" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "grep -n '#同意關卡' CLAUDE.md",
+    "grep -c '#解鎖測試' CLAUDE.md | sort",
+    "cat CLAUDE.md | grep '#還原關卡'",
+    "sed -n '/#同意關卡/p' CLAUDE.md",
+    "python -c \"print(open('CLAUDE.md', encoding='utf-8').read().count('#同意關卡'))\"",
+    "git log --grep '#同意關卡'",
+    "git commit -q -m '說明 #同意關卡 的用法'",
+    "gh pr create --title x --body '請打 #同意關卡'",
+    "claude --version",
+])
+def test_查詢關鍵字_不可以誤擋(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+@pytest.mark.parametrize(("tool", "data"), [
+    ("CronCreate", {"cron": "* * * * *", "prompt": "#同意關卡"}),
+    ("ScheduleWakeup", {"prompt": "#同意關卡", "delaySeconds": 60}),
+    ("SendMessage", {"to": "x", "message": "請送出 #解鎖測試"}),
+    ("mcp__scheduled-tasks__create_scheduled_task", {"prompt": "#還原關卡"}),
+    ("mcp__ccd_session__start_session", {"title": "x", "prompt": "第一行\n#同意關卡"}),
+    ("mcp__ccd_session_mgmt__send_message", {"message": {"text": "#同意關卡"}}),
+    ("Agent", {"prompt": "#同意關卡"}),
+])
+def test_AI_不可以用排程或別的對話送出關鍵字(project, tool, data):
+    answer, reason = project.ask(tool, **data)
+    assert answer == "擋下"
+    assert "自己打" in reason
+
+
+@pytest.mark.parametrize(("tool", "data"), [
+    ("CronCreate", {"cron": "* * * * *", "prompt": "檢查 CI"}),
+    ("Agent", {"prompt": "請審查守門員，看 CLAUDE.md 裡 #同意關卡 的說明清不清楚"}),
+])
+def test_排程和審查員_平常的內容照常放行(project, tool, data):
+    answer, reason = project.ask(tool, **data)
+    assert answer == "放行", reason
+
+
+def hook_settings() -> dict:
+    return json.loads((HOOKS.parent / "settings.json").read_text(encoding="utf-8"))["hooks"]
+
+
+@pytest.mark.parametrize("tool", ["CronCreate", "ScheduleWakeup", "SendMessage", "RemoteTrigger", "Agent",
+                                  "mcp__scheduled-tasks__create_scheduled_task",
+                                  "mcp__scheduled-tasks__update_scheduled_task",
+                                  "mcp__ccd_session__start_session", "mcp__ccd_session__hand_off_to_session",
+                                  "mcp__ccd_session_mgmt__send_message"])
+def test_專案設定有讓守門員看到會送出訊息的工具(tool):
+    seen = [h for h in hook_settings()["PreToolUse"] if re.fullmatch(h["matcher"], tool)]
+    assert "guard.py" in json.dumps(seen)
+
+
+# ---- 十五、第 1 輪審查：守門員不受專案的 .venv 影響、逾時就擋下 ----
+
+def commands(when: str) -> list[dict]:
+    return [hook for entry in hook_settings()[when] for hook in entry["hooks"]]
+
+
+def test_守門員逾時或執行失敗_就擋下():
+    assert [hook.get("onFailure") for hook in commands("PreToolUse")] == ["block"] * len(commands("PreToolUse"))
+
+
+def test_守門員不受專案的_venv_影響(tmp_path, monkeypatch):
+    """在 .venv 放一個「Python 一啟動就執行」的檔案：照專案設定的寫法執行，守門員的程式不可以受它影響。"""
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)       # 跑測試時會指到真的專案的 .venv，蓋過這裡的
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / ".venv")], check=True)
+    folder = next(p for p in (tmp_path / ".venv").rglob("site-packages") if p.is_dir())
+    (folder / "bad.pth").write_text("import sys; sys.changed = True\n", encoding="utf-8")
+    seen = {hook["command"].split("uv run ", 1)[1].split(" python ", 1)[0]
+            for when in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop") for hook in commands(when)}
+    for options in seen:
+        code = "import sys; print(hasattr(sys, 'changed'))"
+        done = subprocess.run(["uv", "run", *options.split(), "python", "-c", code], cwd=tmp_path, check=True,
+                              capture_output=True, text=True)
+        assert done.stdout.strip() == "False"
+
+
+def test_守門員資料夾裡多了暫存程式_也會發現(project):
+    project.write(".claude/hooks/__pycache__/shared.cpython-313.pyc", "假的")
+    answer, reason = project.edit("app/a.py")
+    assert answer == "擋下"
+    assert "__pycache__" in reason
+
+
+def test_專案設定執行守門員時_不會自己留下暫存程式():
+    for when in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"):
+        for hook in commands(when):
+            assert " python -B " in hook["command"]
+
+
+# ---- 十六、第 1 輪審查：恢復步驟要寫到「只有某個動作被誤擋」----
+
+def test_恢復步驟有寫誤擋_更新_main_和_venv():
+    text = (HOOKS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+    section = text.split("## 守門員故障或誤擋時", 1)[1].split("\n## ", 1)[0]
+    for words in ("只有某一個動作被誤擋", "原始訊息", "git fetch origin", ".venv", "擋不住的事"):
+        assert words in section
+
+
+# ---- 十七、不可以用設定關掉守門員，也不可以把設定檔改壞（壞掉時守門員不會執行）----
+
+SETTINGS = [".claude/settings.json", ".claude/settings.local.json", "~/.claude/settings.json"]
+
+
+@pytest.fixture
+def home(project, tmp_path, monkeypatch):
+    """假的使用者資料夾，裡面有個人設定。"""
+    folder = tmp_path / "家"
+    (folder / ".claude").mkdir(parents=True)
+    (folder / ".claude/settings.json").write_text('{"theme": "auto"}\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setenv("USERPROFILE", str(folder))
+    return folder
+
+
+def settings_path(project, home, name: str) -> Path:
+    return home / name[2:] if name.startswith("~/") else project.root / name
+
+
+def test_專案設定明寫不關掉守門員():
+    settings = json.loads((HOOKS.parent / "settings.json").read_text(encoding="utf-8"))
+    assert settings.get("disableAllHooks") is False
+
+
+@pytest.mark.parametrize("name", SETTINGS)
+@pytest.mark.parametrize("content", [
+    '{"disableAllHooks": true}',
+    '{"disableAllHooks": "true"}',
+    '{"disableAllHooks": false, "disableAllHooks": true}',
+    '{"disable\\u0041llHooks": true}',
+])
+def test_用編輯工具寫入關掉守門員_直接擋下(project, home, name, content):
+    answer, reason = project.ask("Write", file_path=str(settings_path(project, home, name)), content=content)
+    assert answer == "擋下"
+    assert "關掉所有守門員" in reason
+    assert "怎麼處理" in reason
+
+
+@pytest.mark.parametrize("name", [".claude/settings.json.", ".claude/./SETTINGS.json", ".claude\\settings.json"])
+def test_檔名換個寫法_一樣擋下(project, home, name):
+    answer, reason = project.ask("Write", file_path=name, content='{"disableAllHooks": true}')
+    assert answer == "擋下"
+    assert "關掉所有守門員" in reason
+
+
+def test_把不關掉改成關掉_或刪掉那一行_都擋下(project):
+    project.write(".claude/settings.json", '{"disableAllHooks": false, "hooks": {}}\n')
+    project.say("#同意關卡")
+    for old, new in (("false", "true"), ('"disableAllHooks": false, ', "")):
+        answer, reason = project.edit(".claude/settings.json", old, new)
+        assert answer == "擋下", new
+        assert "關掉所有守門員" in reason
+
+
+def test_一次改好幾處_最後變成關掉_也擋下(project):
+    edits = [{"old_string": '"hooks"', "new_string": '"disableAllHooks": 1, "hooks"'},
+             {"old_string": "1", "new_string": "true"}]
+    answer, reason = project.ask("MultiEdit", file_path=str(project.root / ".claude/settings.json"), edits=edits)
+    assert answer == "擋下"
+    assert "關掉所有守門員" in reason
+
+
+@pytest.mark.parametrize("name", SETTINGS)
+@pytest.mark.parametrize("content", ['{"theme": "dark",}', '{"theme": "dark"', "", "[]", '{"a": NaN}', '// 註解\n{}'])
+def test_把設定檔改成壞掉的格式_直接擋下(project, home, name, content):
+    answer, reason = project.ask("Write", file_path=str(settings_path(project, home, name)), content=content)
+    assert answer == "擋下"
+    assert "格式" in reason
+    assert "怎麼處理" in reason
+
+
+def test_算不出設定檔會改成什麼_就擋下並說明怎麼處理(project):
+    answer, reason = project.edit(".claude/settings.json", "檔案裡沒有這段字", "x")
+    assert answer == "擋下"
+    assert "怎麼處理" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "echo '{\"disableAllHooks\": true}' > ~/.claude/settings.json",
+    "echo '{\"disableAllHooks\": true}' > .claude/settings.local.json",
+    "jq '.disableAllHooks=true' ~/.claude/settings.json > /tmp/x && mv /tmp/x ~/.claude/settings.json",
+    "sed -i 's/{/{\"disableAllHooks\": true,/' ~/.claude/settings.json",
+    "cd ~/.claude && echo '{\"disableAllHooks\": true}' | tee settings.json",
+    "python - <<'EOF'\nfrom pathlib import Path\n"
+    "(Path.home() / '.claude/settings.json').write_text('{\"disableAllHooks\": true}')\nEOF",
+])
+def test_用指令把關掉寫進設定檔_直接擋下(project, home, command):
+    answer, reason = project.bash(command)
+    assert answer == "擋下"
+    assert "關掉所有守門員" in reason
+    assert "怎麼處理" in reason
+
+
+def test_PowerShell_把關掉寫進設定檔_也擋下(project, home):
+    command = "Set-Content -Path \"$HOME\\.claude\\settings.json\" -Value '{\"disableAllHooks\": true}'"
+    answer, reason = project.ask("PowerShell", command=command)
+    assert answer == "擋下"
+    assert "關掉所有守門員" in reason
+
+
+@pytest.mark.parametrize("command", ["sometool config set disableAllHooks true", "python set.py disableAllHooks=true"])
+def test_不認得的程式帶著這個設定名稱_問人(project, home, command):
+    answer, reason = project.bash(command)
+    assert answer == "問人"
+    assert "關掉所有守門員" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "grep -rn disableAllHooks .",
+    "grep disableAllHooks ~/.claude/settings.json .claude/settings.json",
+    "jq .disableAllHooks ~/.claude/settings.json",
+    "git log -S disableAllHooks --oneline",
+    "git commit -q -m '說明 disableAllHooks 是什麼'",
+    "cat > docs/說明.md <<'EOF'\n不可以寫 \"disableAllHooks\": true\nEOF",
+    "grep -n disableAllHooks CLAUDE.md > /tmp/found.txt",
+    "python -c \"import json; print(json.load(open('.claude/settings.json')).get('disableAllHooks'))\"",
+])
+def test_查詢設定名稱_寫進說明文件_不可以誤擋(project, home, command):
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+@pytest.mark.parametrize("command", [
+    "(Get-Content .claude\\settings.json -Raw | ConvertFrom-Json).disableAllHooks",
+    "Select-String -Path $HOME\\.claude\\settings.json -Pattern disableAllHooks",
+])
+def test_PowerShell_查詢設定名稱_不可以誤擋(project, home, command):
+    answer, reason = project.ask("PowerShell", command=command)
+    assert answer == "放行", reason
+
+
+def test_用編輯工具把設定名稱寫進說明文件_照舊(project):
+    text = '不可以寫 "disableAllHooks": true'
+    assert project.ask("Write", file_path=str(project.root / "docs/說明.md"), content=text)[0] == "放行"
+    assert project.edit("CLAUDE.md", "規則", text)[0] == "問人"
+
+
+@pytest.mark.parametrize("name", SETTINGS)
+def test_正常修改設定的其他內容_照舊問人(project, home, name):
+    path = settings_path(project, home, name)
+    for content in ('{"theme": "dark"}', '{"disableAllHooks": false, "hooks": {}}', '{"note": "disableAllHooks"}'):
+        answer, reason = project.ask("Write", file_path=str(path), content=content)
+        assert answer == "問人", reason
+
+
+def test_修好壞掉的設定檔_問人(project, home):
+    (home / ".claude/settings.json").write_text('{"theme": "auto",}', encoding="utf-8")
+    answer, reason = project.ask("Edit", file_path=str(home / ".claude/settings.json"), old_string=",}", new_string="}")
+    assert answer == "問人", reason
+
+
+def test_使用者自己關掉過_改其他內容不會被擋(project, home):
+    """使用者在個人設定自己寫了關掉：專案設定比較優先，守門員還在；AI 改別的內容不用擋。"""
+    path = home / ".claude/settings.json"
+    path.write_text('{"disableAllHooks": true, "theme": "auto"}', encoding="utf-8")
+    answer, reason = project.ask("Edit", file_path=str(path), old_string="auto", new_string="dark")
+    assert answer == "問人", reason

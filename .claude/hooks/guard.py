@@ -9,15 +9,19 @@ CLAUDE.md、這個守門員本身）是防止改 A 壞 B 的機制。AI 如果�
   - 更新套件鎖定檔（uv lock、npm install）→ 先在暫存資料夾試跑，列出套件增減，再問人。
   - 不確定會不會改到的程式，指令裡又提到規格或關卡 → 問人。
   - 合併 PR、一次改掉整個資料夾的 git 指令 → 問人。
+  - 用指令、排程或別的對話送出使用者的關鍵字，或用指令另開 Claude → 直接擋下。
+  - 在設定檔寫入「關掉所有守門員」，或把設定檔改成壞掉的格式 → 直接擋下。
 二、比對內容（每個動作的前後、使用者送出訊息時、這一輪結束時）
   - 記得「使用者同意過的版本」。內容不一樣就擋住後續的修改，直到使用者自己打 #同意關卡 或 #還原關卡。
     所以不管用什麼方式改（先寫一支程式再執行、背景程式……），都會被發現，後面也做不下去。
-  - 切換分支、合併以後，每個檔案都是同意過的版本 → 放行，顯示一行通知。
+  - 切換分支、合併以後，每個檔案都是同意過的版本 → 放行，顯示一行通知（列出檔名）。
+    自己把檔案改回舊版本再提交，不算切換分支，一樣停下來。
 
 同意只有三種來源：確認視窗（只算那一個檔案）、列出套件增減的視窗（結果要和列出來的一樣）、使用者自己打的 #同意關卡。
 紀錄放在 .git/claude-guard/（同意過的版本）和 .claude/guard/（目前的狀態），都有檢查碼，被改過就當成沒有同意過。
 
-擋不住的事（老實說）：AI 和使用者用的是同一個電腦帳號，刻意寫程式偽造整份紀錄和檢查碼，技術上做得到。
+擋不住的事（老實說）：AI 和使用者用的是同一個電腦帳號，刻意寫程式偽造整份紀錄和檢查碼，技術上做得到；
+Claude Code 也沒有告訴守門員「這則訊息是誰送的」。完整清單在 CLAUDE.md〈守門員故障或誤擋時〉。
 所以 PR 的中文報表仍然會列出改到哪些關卡，合併前要看。
 
 守門員自己出狀況（看不懂收到的資料、程式出錯）時，一律當成「要問人」；連 Python 都跑不起來時，
@@ -40,6 +44,8 @@ from shared import (
     ASK,
     BLOCK,
     EDIT_TOOLS,
+    KEYWORD,
+    OK,
     RESTORE,
     BadRecord,
     Scope,
@@ -213,6 +219,101 @@ def merges_pr(cmd: str, shell: str) -> bool:
     return False
 
 
+# ---- 替使用者送出關鍵字 ----
+
+# 會送出訊息、開新對話、排程的工具（和 settings.json 的名單一樣）
+TALKS = re.compile(r"CronCreate|ScheduleWakeup|SendMessage|SendToProject|RemoteTrigger|Agent|Task|Workflow|"
+                   r"mcp__scheduled-tasks__.*|mcp__ccd_session__.*|mcp__ccd_session_mgmt__.*|"
+                   r"mcp__claude-code-remote__.*")
+ONLY_YOU = ("AI 不可以替你送出關鍵字（#同意關卡、#還原關卡、#解鎖測試），也不可以用指令另開一個 Claude 對話："
+            "關鍵字只能由使用者自己打。請停下來，用白話說明需要使用者決定什麼。")
+
+
+def strings(data: object) -> list[str]:
+    if isinstance(data, str):
+        return [data]
+    inside = data.values() if isinstance(data, dict) else data if isinstance(data, list) else []
+    return [s for item in inside for s in strings(item)]
+
+
+def speaks_for_user(tool: str, data: dict) -> bool:
+    """訊息裡有關鍵字嗎？交代子代理的工作（Agent、Task）常常會提到關鍵字的說明，只看是不是放在最開頭。"""
+    if not TALKS.fullmatch(tool):
+        return False
+    if tool in ("Agent", "Task"):
+        return any(keywords(s)[0] for s in strings(data))
+    return any(KEYWORD.search(s) for s in strings(data))
+
+
+# ---- 用設定關掉守門員 ----
+
+SWITCH = "disableAllHooks"                   # Claude Code 的「關掉所有守門員」
+# Claude Code 的設定檔：專案的、本機的、使用者個人的（Windows 會忽略檔名最後的點和空白）
+SETTINGS_FILE = re.compile(r"(^|/)\.claude/settings(\.local)?\.json(::\$data)?[. ]*$")
+SETTINGS_WORD = re.compile(r"settings(\.local)?\.json")
+SWITCH_OFF = ("這個動作會關掉所有守門員，所以直接擋下：關掉以後，AI 改規格、改關卡都不會再問你。\n"
+              "怎麼處理：\n"
+              "- 你沒有要關 → 不用做任何事。請 AI 跳過這一項，其他設定可以另外改。\n"
+              "- 守門員壞了或擋錯了 → 不用關掉它，照 CLAUDE.md〈守門員故障或誤擋時〉恢復。\n"
+              "- 你真的想關 → AI 不可以代勞，只能你自己用記事本改設定檔。")
+
+
+def broken(path: str, problem: str) -> str:
+    return (f"設定檔 {path} 改完以後格式會壞掉（{problem}），所以直接擋下："
+            "Claude Code 讀不到壞掉的設定檔，裡面的守門員也不會執行。\n"
+            "怎麼處理：\n"
+            "- 你不用自己修。請 AI 重新讀這個檔案，補好格式再改一次（通常是少了或多了逗號、引號、括號）。\n"
+            "- 檔案原本就壞了 → 請 AI 一次寫入完整、正確的內容。")
+
+
+def read_settings(text: str) -> dict:
+    """照 Claude Code 的標準讀設定檔；格式不對就報錯（ValueError）。"""
+    def refuse(word: str) -> None:
+        raise ValueError(f"不能寫 {word}")
+    data = json.loads(text, parse_constant=refuse)
+    if not isinstance(data, dict):
+        raise ValueError("最外層要是大括號 { }")
+    return data
+
+
+def settings_problem(data: dict, target: Path, path: str) -> str:
+    """改完的設定檔會關掉守門員，或格式會壞掉嗎？沒問題就回傳空的。"""
+    before = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
+    edits = [] if "content" in data else data.get("edits") or [data]
+    text = before
+    for edit in edits:
+        if edit.get("old_string", "") not in text:
+            return broken(path, "找不到 AI 想換掉的那段字，算不出會改成什麼")
+        text = proposed(edit, text)
+    try:
+        now = read_settings(proposed(data, before))
+    except ValueError as error:
+        where = f"第 {error.lineno} 行附近" if isinstance(error, json.JSONDecodeError) else str(error)
+        return broken(path, where)
+    try:
+        old = read_settings(before)
+    except ValueError:                       # 原本沒有檔案，或本來就壞了：當成什麼都沒設定
+        old = {}
+    turned_on = now.get(SWITCH, False) is not False and now[SWITCH] != old.get(SWITCH)
+    removed = old.get(SWITCH) is False and SWITCH not in now
+    return SWITCH_OFF if turned_on or removed else ""
+
+
+def switch_level(cmd: str, shell: str, cwd: Path, project: Path) -> int:
+    """指令裡有「關掉所有守門員」的設定名稱：會寫進設定檔就擋，交給不認得的程式就問；只是查詢、寫文件不管。"""
+    if SWITCH.lower() not in cmd.lower():
+        return OK
+    home = Path(os.path.expanduser("~"))
+    mine = {f".claude/{n}" for n in ("settings.json", "settings.local.json")}
+    for root in (project, home):
+        scope = Scope(root, mine, lambda p: bool(SETTINGS_FILE.search(norm(p))), SETTINGS_WORD)
+        if judge_text(cmd, shell, cwd, scope) == BLOCK:
+            return BLOCK
+    named = Scope(project, set(), lambda p: False, re.compile(SWITCH.lower()))
+    cmd = re.sub(rf"\)\.{SWITCH}\b(?!\s*=)", ")", cmd, flags=re.I)      # PowerShell 讀出值：(…).名稱，不是執行程式
+    return ASK if judge_text(cmd, shell, cwd, named) >= ASK else OK
+
+
 # ---- 決定：放行（None）、問人（ask）、擋下（deny）----
 
 @dataclass
@@ -238,6 +339,15 @@ def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: se
                              "不認識的套件請先問 AI 為什麼需要。", {rel: digest})
     scope = gate_scope(project, protected, restoring)
     level = judge_text(cmd, shell, cwd, scope)
+    if scope.sender:
+        return Answer("deny", ONLY_YOU)
+    switch = switch_level(cmd, shell, cwd, project)
+    if switch == BLOCK:
+        return Answer("deny", SWITCH_OFF)
+    if switch == ASK and level < ASK:
+        return Answer("ask", "AI 想執行守門員不認得的程式，指令裡有「關掉所有守門員」的設定名稱 " + SWITCH + "：\n"
+                      + clip(cmd) + "\n怎麼處理：請先問 AI 這個指令會做什麼。"
+                                    "只是查詢或寫說明就可以同意；不確定就拒絕。")
     if level == BLOCK:
         hint = "可能動到：" + names(scope.hits) + "\n" if scope.hits else ""
         return Answer("deny", "不可以用指令改規格或關卡，因為使用者看不清楚會改成什麼樣子。\n" + excerpt(cmd)
@@ -270,6 +380,10 @@ def decide_edit(data: dict, cwd: Path, project: Path) -> Answer:
     known = [path, target.as_posix(), rel or ""]                 # 捷徑或特別的寫法，也要看實際指到哪裡
     if any(RECORD.search(norm(p)) for p in known):
         return Answer("deny", f"{path} 是守門員或測試鎖的紀錄，只能由它們自己寫。AI 不可以改，使用者同意也不行。")
+    if any(SETTINGS_FILE.search(norm(p)) for p in [*known, target.resolve().as_posix()]):
+        problem = settings_problem(data, target, path)
+        if problem:
+            return Answer("deny", problem)
     promise = {rel: ""} if rel else {}
     if any(SPEC.search(norm(p)) for p in known):
         return Answer("ask", f"AI 想修改規格或設計檔 {path}。規格和設計只能由你決定：請先看 AI 說明要改什麼、為什麼。"
@@ -291,6 +405,8 @@ def decide(event: dict, project: Path, protected: set[str], restoring: bool = Fa
     if shell:
         return decide_command(data.get("command", ""), shell, Path(data.get("cwd") or cwd), project, protected,
                               restoring)
+    if speaks_for_user(tool, data):
+        return Answer("deny", ONLY_YOU)
     return decide_edit(data, cwd, project) if tool in EDIT_TOOLS else Answer()
 
 
@@ -311,7 +427,9 @@ def snapshot(project: Path) -> dict[str, str]:
     found = {}
     for folder, dirs, files in os.walk(project):
         here = Path(folder).relative_to(project).as_posix()
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (here == ".claude" and d == "worktrees")]
+        ours = here == ".claude/hooks"       # Python 會優先用 __pycache__ 裡的暫存程式：守門員自己的要比對
+        dirs[:] = [d for d in dirs if (d not in SKIP_DIRS or (ours and d == "__pycache__"))
+                   and not (here == ".claude" and d == "worktrees")]
         for name in files:
             rel = name if here == "." else f"{here}/{name}"
             if is_protected(rel) and not RECORD.search(norm(rel)):
@@ -376,6 +494,39 @@ def committed(project: Path, files: list[str]) -> bool:
     return result.returncode == 0 and not result.stdout.strip()
 
 
+def version_at(project: Path, commit: str, name: str) -> str:
+    """某個提交裡，這個檔案的指紋。"""
+    shown = subprocess.run(["git", "show", f"{commit}:{name}"], cwd=project, capture_output=True, check=False)
+    return fingerprint(shown.stdout) if shown.returncode == 0 else ABSENT
+
+
+def head_steps(project: Path) -> list[tuple[str, str, str]]:
+    """git 自己記的「HEAD 去過哪裡」：（從哪個提交, 到哪個提交, 做了什麼）。"""
+    folders = git_folders(project)
+    log = folders[0] / "logs/HEAD" if folders else None
+    if log is None or not log.is_file():
+        return []
+    lines = [line.partition("\t") for line in log.read_text(encoding="utf-8", errors="replace").splitlines()]
+    return [(*who.split(" ")[:2], what) for who, _, what in lines]
+
+
+def moved_by_git(project: Path, changed: list[str], before: dict[str, str], seen: int) -> bool:
+    """上次看過以後，這些檔案是切換分支或合併帶來的嗎？
+    seen 是上次看到第幾步。中間有提交把這些檔案換成別的內容，就不算（那是改檔案，不是切換分支）。"""
+    steps = head_steps(project)[seen:]
+    if not steps:
+        return False
+    for old, new, what in steps:
+        if re.match(r"(checkout:|merge |pull\b|commit \(merge\):)", what):
+            continue
+        if not what.startswith("commit"):    # reset、rebase……：看不出來，問使用者
+            return False
+        for name in changed:
+            if version_at(project, new, name) not in (version_at(project, old, name), before.get(name, ABSENT)):
+                return False
+    return True
+
+
 @dataclass
 class Status:
     now: dict[str, str]
@@ -403,12 +554,14 @@ def review(project: Path) -> Status:
     changed = differences(before if before is not None else versions, status.now)
     changed = changed if before is not None else sorted(versions.keys() | status.now.keys())
     if not changed:
-        if status.state.get("head") != head:
+        if (status.state.get("head"), status.state.get("steps")) != (head, len(head_steps(project))):
             keep(project, status, head)
         return status
     known = all(status.now.get(p, ABSENT) in versions.get(p, []) for p in changed)
-    if known and head and head != status.state.get("head") and committed(project, changed):
-        status.notice = f"ℹ️ 分支或提交換了，{len(changed)} 個規格或關卡檔案跟著變；都是你同意過的版本，已放行。"
+    if (known and before is not None and head and head != status.state.get("head") and committed(project, changed)
+            and moved_by_git(project, changed, before, status.state.get("steps", 0))):
+        listing = names([p if p in status.now else f"{p}（這個分支沒有）" for p in changed])
+        status.notice = f"ℹ️ 切換或合併了分支，這些規格或關卡檔案跟著變；都是你同意過的版本，已放行：{listing}。"
         keep(project, status, head)
     else:
         status.problem = "這些規格或關卡檔案變了，而且沒有經過你同意：\n" + describe(before or {}, status.now)
@@ -417,7 +570,8 @@ def review(project: Path) -> Status:
 
 def keep(project: Path, status: Status, head: str) -> None:
     """現在的內容都是同意過的：記成目前的狀態。"""
-    status.state = {**status.state, "current": status.now, "head": head, "shown": ""}
+    status.state = {**status.state, "current": status.now, "head": head, "shown": "",
+                    "steps": len(head_steps(project))}
     save_record(state_file(project), status.state)
 
 
@@ -437,7 +591,8 @@ def approve(project: Path, status: Status, files: list[str] | None = None) -> No
         if name in status.now:
             current[name] = status.now[name]
     save_record(approved_file(project), status.versions)
-    status.state = {**status.state, "current": current, "head": head_of(project), "shown": ""}
+    status.state = {**status.state, "current": current, "head": head_of(project), "shown": "",
+                    "steps": len(head_steps(project))}
     save_record(state_file(project), status.state)
 
 

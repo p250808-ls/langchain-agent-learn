@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-HOOKS = next(p / ".claude/hooks" for p in Path(__file__).resolve().parents
+sys.dont_write_bytecode = True               # 不要在 .claude/hooks/ 留下 __pycache__：守門員會當成關卡多了檔案
+HOOKS =next(p / ".claude/hooks" for p in Path(__file__).resolve().parents
              if (p / ".claude/hooks/test_lock.py").is_file())
 
 
@@ -153,3 +154,42 @@ def test_沒解鎖_唯讀查詢不可以誤擋(project, command):
 def test_測試鎖看不懂動作_不可以放行(project):
     out = project.send({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": 5}})
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ---- 第 1 輪審查：只解鎖緊接在關鍵字後面的檔名 ----
+
+@pytest.mark.parametrize("prompt", [
+    "#解鎖測試 tests/test_a.py，不要動 tests/test_b.py",
+    "#解鎖測試 tests/test_a.py 請修正，另外 test_b.py 維持原樣",
+    "#解鎖測試 tests/test_a.py不要動 tests/test_b.py",
+    "#解鎖測試 tests/test_a.py\n說明：上次改了 tests/test_b.py",
+    "#解鎖測試 修正錯誤 tests/test_b.py",
+    "#解鎖測試 tests/test_b.py 不要動",
+])
+def test_後面的句子提到的檔案_不會解鎖(project, prompt):
+    project.say(prompt)
+    assert project.edit("tests/test_b.py")[0] == "問人"
+
+
+@pytest.mark.parametrize("prompt", [
+    "#解鎖測試 tests/test_a.py tests/test_b.py",
+    "#解鎖測試 tests/test_a.py、test_b.py，不可以動其他檔案",
+    "#解鎖測試：tests/test_a.py 和 tests/test_b.py",
+    "#解鎖測試\ntests/test_a.py\ntests/test_b.py",
+])
+def test_連續寫出的檔案_都會解鎖(project, prompt):
+    project.say(prompt)
+    assert project.edit("tests/test_a.py")[0] == "放行"
+    assert project.edit("tests/test_b.py")[0] == "放行"
+
+
+@pytest.mark.parametrize("command", [
+    "perl -0pi -e 's/x/y/' tests/test_a.py",
+    "curl -sSLo tests/test_a.py https://example.com/x",
+    "find tests \\( -type f \\) -delete",
+    "sed -Ei 's/x/y/' tests/test_a.py",
+    "(cd /tmp && ls); rm -rf tests",
+])
+def test_沒解鎖_審查員找到的改檔寫法也要擋下(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "擋下", reason

@@ -120,12 +120,18 @@ def before_tool(event: dict, project: Path) -> None:
 # ---- 使用者送出訊息 ----
 
 def named_files(text: str, project: Path) -> list[str]:
-    """使用者寫出的測試檔：tests/ 開頭的路徑，或只寫檔名。資料夾不算，要寫出檔案。"""
+    """使用者緊接在關鍵字後面寫出的測試檔：tests/ 開頭的路徑，或只寫檔名。資料夾不算，要寫出檔案。
+    碰到第一個不是檔名的字就停：後面的句子可能是「不要動 tests/b.py」。"""
     known, found = tests_now(project), []
-    for word in re.split(r"[\s,，、。；;「」『』()（）`'\"]+", text):
-        word = word.replace("\\", "/").removeprefix("./")
-        if not re.search(r"\.\w+$", word) or ".." in word:
+    words = [m for m in re.finditer(r"[^\s,，、。；;：「」『』()（）`'\"]+", text)]
+    for found_word in words:
+        word = found_word.group().replace("\\", "/").removeprefix("./")
+        if word in ("和", "與", "及", "跟"):
             continue
+        if not re.search(r"\.[A-Za-z0-9]+$", word) or ".." in word:
+            if re.match(r"(不要|別|不可以?|不能)(動|改|碰)\s*($|[，。,.、；;!！])", text[found_word.start():]):
+                return []                    # 「tests/b.py 不要動」：看不出要開放哪些，每個檔案都問
+            break
         if word.startswith("tests/"):
             found.append(word)
         elif "/" not in word:

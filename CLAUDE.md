@@ -124,12 +124,29 @@ CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各
 
 1. 自己打開 PowerShell（不要請 AI 打），進到專案資料夾：`cd 專案資料夾的位置`
 2. 確認有裝 uv：`uv --version`。沒有版本號，就照訊息裡的指令安裝，重開 Claude Code，通常這樣就好了。
-3. 把守門員換回 `main` 上的版本：`git restore --source=origin/main -- .claude/hooks .claude/settings.json`
-4. 重開 Claude Code，在訊息開頭打 `#同意關卡`。
-5. 還是不行，代表 `main` 上的版本也有問題：執行 `git log --oneline -5 origin/main -- .claude/hooks`，
-   把第 3 步的 `origin/main` 換成清單裡比較舊那一行開頭的代號，再做一次。
+3. 先拿到最新的 `main`：`git fetch origin`（沒有網路就跳過，會用上次下載的版本）
+4. 把守門員換回 `main` 上的版本：`git restore --source=origin/main -- .claude/hooks .claude/settings.json`
+5. 重開 Claude Code，在訊息開頭打 `#同意關卡`。
+6. 還是不行，代表 `main` 上的版本也有問題：執行 `git log --oneline -5 origin/main -- .claude/hooks`，
+   把第 4 步的 `origin/main` 換成清單裡比較舊那一行開頭的代號，再做一次。
+7. 每一版都不行，問題可能在專案的 Python 套件資料夾 `.venv`：用檔案總管刪掉專案裡的 `.venv` 資料夾，
+   再執行 `uv sync --locked --all-groups` 重建，然後重做第 5 步。`.venv` 裡只有下載來的套件，刪掉不會弄丟你的東西。
 
-第 3 步只會換掉守門員的檔案，其他檔案不受影響；但守門員裡還沒提交的修改會不見。
+第 4 步只會換掉守門員的檔案，其他檔案不受影響；但守門員裡還沒提交的修改會不見。
+
+**三、只有某一個動作被誤擋**：其他動作都正常，只有一個你覺得沒問題的動作過不了。不用換掉守門員：
+
+1. 請 AI 貼出擋下時的原始訊息和它想執行的完整指令，並用白話說明那個指令會做什麼。
+2. 你決定：不需要做就跳過；需要做，就自己打開 PowerShell 執行那個指令。AI 不可以換個寫法再試。
+3. 請 AI 把這個例子記成待辦，之後另外開分支修守門員：先寫測試、再修，一樣由你同意。
+
+**守門員擋不住的事**（所以合併前一定要看 PR 的中文報表，它會列出改到哪些關卡）：
+
+- AI 和你用的是同一個電腦帳號：刻意寫程式偽造「你同意過」的紀錄，技術上做得到。
+- 檔名藏在另一支程式裡：執行前看不出來，要等改完比對內容才會發現，並擋住後面的修改。
+- 守門員分不出訊息是不是你親手打的：排程或別的對話送來的訊息，如果開頭就是關鍵字，也會算數。
+  守門員會擋下 AI 送出這種訊息，但擋不住藏在別的程式裡送的。
+- 用特別的方式啟動 Claude Code、或電腦上其他層級的設定，可以讓整個守門員不執行。
 
 ## 結構
 
@@ -143,5 +160,6 @@ CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各
 - `tools/report.py`：中文報表；`tools/spec_mutation.py`：規格變異測試；`tools/eol_check.py`：換行檢查；
   `.github/workflows/ci.yml`：自動關卡
 - `.claude/hooks/`：`guard.py` 守門員、`test_lock.py` 測試鎖、`shared.py` 兩者共用；
+  由 `.claude/settings.json` 用獨立的 Python 執行，不受專案的 `.venv` 影響，逾時就擋下；
   紀錄在 `.git/claude-guard/`、`.claude/guard/`、`.claude/test-lock/`（不提交，AI 不可以改）
 - `.gitattributes`：換行一律 LF（Windows 批次檔 .bat、.cmd 用 CRLF），換行檢查會確認它在
