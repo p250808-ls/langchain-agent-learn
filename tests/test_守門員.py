@@ -274,7 +274,7 @@ def test_很長的指令_視窗列出提到關卡檔案的那幾行(project):
     command = "\n".join(f"echo 第{i}行" for i in range(200)) + "\nsome-tool pyproject.toml --rewrite\necho 完"
     answer, reason = project.bash(command)
     assert answer == "問人", reason
-    assert "第 201 行：some-tool pyproject.toml --rewrite" in reason
+    assert "pyproject.toml（第 201 行）" in reason
     assert "echo 第5行" not in reason
 
 
@@ -1094,7 +1094,7 @@ def test_停下來時_繞一圈的寫法不可以執行(project, tool, command):
     ("PowerShell", "Get-Item CLAUDE.md | ForEach-Object -MemberName Length", "問人"),
     ("PowerShell", "Get-Content CLAUDE.md | ForEach-Object { $_.Length }", "問人"),
     ("PowerShell", "foreach ($f in Get-ChildItem specs) { Get-Content $f }", "問人"),
-    ("PowerShell", "Get-ChildItem C:/other | % Delete"),
+    ("PowerShell", "Get-ChildItem /srv/other | % Delete"),
     ("PowerShell", "$env:PYTHONUTF8 = '1'; git diff CLAUDE.md", "問人"),
 ]))
 def test_純查看和平常的設定_不可以誤擋(project, tool, command, expected):
@@ -1228,10 +1228,10 @@ def test_合併_PR_夾帶不確定的程式_兩件事都要寫在視窗(project)
     assert "不確定" in reason
 
 
-def test_合併_PR_後面還有很長的指令_視窗看得到結尾(project):
+def test_合併_PR_後面還有很長的指令_視窗會提醒有看不懂的部分(project):
     answer, reason = project.bash("gh pr merge 3; echo " + "字" * 300 + "; sometool 最後一段")
     assert answer == "問人"
-    assert "sometool 最後一段" in reason
+    assert reason.startswith("🔴合併 PR 3（GitHub）；有一段看不懂會做什麼")
 
 
 def test_單純合併_PR_照舊問人(project):
@@ -1432,9 +1432,10 @@ SMUGGLED = [("Bash", command) for command in (
     "gh pr merge 3 CLAUDE.md", "gh pr view 3 --web CLAUDE.md",
     # 專案的檢查：結果檔、外掛、別的資料夾
     "pytest --junitxml=CLAUDE.md -v", "pytest -p evil tests CLAUDE.md", "pytest ../CLAUDE.md",
-    "pytest tests/../../CLAUDE.md", "cd /tmp && python tools/report.py", "python ./tools/report.py --out CLAUDE.md",
+    "pytest tests/../../CLAUDE.md", "cd /srv/other && python tools/report.py",
+    "python ./tools/report.py --out CLAUDE.md",
     "python tools/report.py --out=CLAUDE.md", "uv run --with evil pytest CLAUDE.md",
-    "uv run --directory /tmp python tools/report.py", "ruff check --fix CLAUDE.md",
+    "uv run --directory /srv/other python tools/report.py", "ruff check --fix CLAUDE.md",
     "ruff check --output-file=CLAUDE.md x",
     # 名字一樣、其實是別的程式
     "./cat CLAUDE.md", "sudo cat CLAUDE.md", "env cat CLAUDE.md", "cat() { rm x; }; cat CLAUDE.md",
@@ -1683,3 +1684,17 @@ def test_使用者自己打的完整關鍵字_旁邊有貼上的內容也算(pro
 def test_恢復步驟寫清楚合併前後_和讓_uv_跑不起來的檔案(words):
     text = (HOOKS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
     assert words in text.split("## 守門員故障或誤擋時", 1)[1].split("\n## ", 1)[0]
+
+
+@pytest.mark.parametrize("command", [
+    "rm -rf app; gh auth token",
+    "echo $GH_TOKEN; echo x > app/a.py",
+    "mkdir f; gh auth status --show-token",
+    "cat ~/.git-credentials; mkdir f",
+])
+def test_還原的那一輪_夾帶讀憑證_和以前一樣擋下其他修改(project, command):
+    project.write("CLAUDE.md", "# 被改掉\n")
+    project.say("#還原關卡")
+    answer, reason = project.bash(command)
+    assert answer == "擋下", reason
+    assert "這一輪只開放" in reason

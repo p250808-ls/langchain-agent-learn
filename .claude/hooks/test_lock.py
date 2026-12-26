@@ -23,8 +23,10 @@ from datetime import datetime
 from pathlib import Path
 
 import shared
+from guard import MENTION, base_name, because, explain_command
 
 KEYWORD = shared.UNLOCK_TESTS
+HIDDEN = "還有看不出是哪一個的檔案"
 # 「一律允許」的規則裡執行的是一個腳本檔：腳本內容可以隨時被改掉，執行時卻不會再問人
 SCRIPT = re.compile(r"\.(py|js|mjs|cjs|ts|sh|bash|ps1|bat|cmd|rb|pl)\b", re.I)
 
@@ -95,7 +97,7 @@ def touched(event: dict, project: Path) -> tuple[int, list[str]]:
     if shell is None:
         return shared.OK, []
     level = shared.judge_text(data.get("command", ""), shell, Path(data.get("cwd") or cwd), scope)
-    return level, list(dict.fromkeys(scope.hits)) + ["還有看不出是哪一個的檔案"] * scope.unsure
+    return level, list(dict.fromkeys(scope.hits)) + [HIDDEN] * scope.unsure
 
 
 def before_tool(event: dict, project: Path) -> None:
@@ -104,18 +106,32 @@ def before_tool(event: dict, project: Path) -> None:
         return
     allowed = unlocked_files(project)
     names = "、".join(files[:10]) or "看不出是哪一個檔案"
+    data, shell = event["tool_input"], shared.shell_of(event["tool_name"])
+    folder = Path(data.get("cwd") or event.get("cwd") or project)
     if level == shared.ASK:                  # 解鎖時也一樣問：看不出會改哪些檔案，就不能算在解鎖的範圍裡
-        answer("ask", f"AI 想執行的指令可能會改到測試（tests/）：{names}。\n"
-                      f"指令：{event['tool_input']['command'][:700]}\n"
-                      "看不出來會不會改到，指令同時提到規格或關卡的話，也可能改到它們。請確認 AI 的理由再同意；"
-                      "真的改到了，這一輪結束時會提醒你。")
+        gates = "，也可能改到規格或關卡" * bool(MENTION.search(shared.norm(data["command"])))
+        why = [f"可能會改到測試{few(files)}{gates}"]
+        answer("ask", explain_command(data["command"], shell or "", folder, project, set(), why))
     elif allowed is None:
         answer("deny", f"這個動作會改到 tests/（{names}）。tests/ 已經鎖住。"
                        f"要改的話，請使用者在訊息開頭打「{KEYWORD} 檔名」解鎖這一輪。")
     elif not files or not {f.lower() for f in files} <= allowed:
-        answer("ask", f"AI 想改的測試檔不在你這一輪解鎖的清單裡：{names}。\n"
-                      f"你解鎖的是：{'、'.join(sorted(allowed)) or '（沒有寫檔名，所以每個檔案都會問）'}。\n"
-                      "請確認 AI 的理由再同意。")
+        locked = few([f for f in files if f.lower() not in allowed]).strip() or "有些檔案"
+        why = [f"{locked} 不在你解鎖的清單裡" if allowed else "你解鎖時沒有寫檔名，每個檔案都要問"]
+        if shell:
+            answer("ask", explain_command(data["command"], shell, folder, project, set(), why))
+        else:
+            verb = "寫入" if "content" in data else "修改"
+            answer("ask", f"🔴{verb}{few(files)}（專案的測試）" + because(why))
+
+
+def few(files: list[str]) -> str:
+    """只寫第一個檔名，其他寫「等 N 個」；還有看不出來的就寫「等檔案」。"""
+    known = [f for f in files if f != HIDDEN]
+    if not known:
+        return ""
+    more = " 等檔案" if HIDDEN in files else f" 等 {len(known)} 個" if len(known) > 1 else ""
+    return f" {base_name(known[0])}{more}"
 
 
 # ---- 使用者送出訊息 ----
