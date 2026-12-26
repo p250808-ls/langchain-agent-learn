@@ -1,8 +1,9 @@
 """守門員（guard.py）和測試鎖（test_lock.py）共用的部分：看懂指令會改到哪些檔案、讀寫有檢查碼的紀錄、
 認出使用者自己打的關鍵字。
 
-看指令的原則：先看每一段是不是「確定只看不改」；會改檔案的，再看改到的檔案要不要保護。
-指令寫法太多，一定有看不出來的（路徑藏在另一支程式裡），那種靠守門員比對檔案內容來擋。
+看指令的原則：整個指令都在「純查看名單」上就放行；提到要保護的檔案、又不在名單上，一律問人，
+看得出會改到要保護的檔案就擋下。名單要短，沒列到的寫法不用一個一個補。
+提到的檔名藏在另一支程式裡，事前看不出來，那種靠守門員比對檔案內容來擋。
 """
 import fnmatch
 import glob
@@ -55,10 +56,6 @@ INTERPRETER_OPTIONS_WITH_VALUE = {"-X", "-W", "-r", "--require"}
 SED_IN_PLACE = re.compile(r"^(-[nErsuz]*i|--in-place)")
 PERL_IN_PLACE = re.compile(r"^-[0-9acdlnpstTuUvwWX]*i")
 SED_WRITES = re.compile(r"(?:^|[\s;{}!$\d]|/[gpiIeEmM\d]*)[wW]\s+([^\s;}]+)")          # sed 的 w 檔名
-SED_RUNS = re.compile(r"/[gpiImM\d]*e\s*(?:$|[;}\n])|^\s*e\s")                          # sed 的 e：執行指令
-AWK_WRITES = re.compile(r">(?!=?\s*\d)|system|\|\s*[\"&]|\"\s*\|")
-VERSION_OPTIONS = {"--version", "-V", "--help", "-h"}          # 沒有 -v：很多程式的 -v 是「顯示詳細結果」
-HAS_VERSION = {"claude", "uv", "uvx", "npm", "npx", "git", "gh", "gitleaks", "ruff", "pytest", "pnpm", "yarn"}
 # 檢查工具：只讀專案，除非叫它自動修正，或把結果檔指到規格、關卡
 CHECKERS = {"pytest", "ruff", "mutmut", "bandit", "pip-audit", "zizmor", "gitleaks", "semgrep", "biome", "eslint",
             "coverage", "mypy", "tsc"}
@@ -66,21 +63,13 @@ FIX_OPTIONS = {"--fix", "--write", "--apply", "--apply-unsafe", "--fix-only", "-
 OUT_OPTIONS = {"-o", "--out", "--output", "--report-path", "--json-output", "--junitxml", "--cucumberjson",
                "--basetemp", "--output-file"}
 SAFE_SCRIPTS = re.compile(r"(^|/)(tools/(spec_mutation|report|eol_check|security|check_env)|verify)\.py$")
+FIXED_CHECKS = re.compile(r"^(\./)?tools/(spec_mutation|report|eol_check|check_env)\.py$")
 HOOK_SCRIPTS = re.compile(r"(^|/)\.claude/hooks/")
 XARGS_OPTIONS_WITH_VALUE = {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--arg-file", "--delimiter",
                             "--max-args", "--max-procs", "--replace", "--max-lines", "--eof", "-j", "--jobs"}
-GIT_LOOK = {"status", "diff", "log", "show", "blame", "ls-files", "ls-tree", "grep", "rev-parse", "add", "commit",
-            "fetch", "remote", "shortlog", "describe", "check-ignore", "check-attr", "merge-base", "cat-file",
-            "rev-list", "ls-remote", "for-each-ref", "name-rev", "version"}
-GIT_BRANCH_LOOK = {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--list", "--show-current"}
-# 平常會用、不會自己指定要改哪個檔案的 git 指令；其他的（別名、少見的指令）提到關卡就問人
-GIT_USUAL = {"push", "pull", "merge", "branch", "tag", "switch", "rebase", "worktree", "config", "init", "clone",
-             "stash", "reset", "checkout", "format-patch", "archive"}
 GIT_DANGER = {"apply", "am", "clean", "restore", "stash", "reset", "checkout", "switch", "read-tree", "revert",
               "cherry-pick", "checkout-index"}
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--work-tree", "--git-dir", "--namespace", "--exec-path", "--config-env"}
-GH_LOOK = {"view", "list", "checks", "status", "diff", "watch"}
-GH_LOCAL = {"checkout", "clone", "download"}          # 會把東西放進本機的 gh 指令
 SEPARATORS = {";", "&&", "||", "|", "&", "|&", "(", ")"}
 REDIRECTS = {">", ">>", ">|", "&>", "&>>", "<>"}
 NOWHERE = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "$null", "nul"}
@@ -116,7 +105,6 @@ READ_CALLS = set("""
 WRITE_CALLS = set("write writelines write_text write_bytes mkdir makedirs unlink remove rename touch dump".split())
 CALL = re.compile(r"([A-Za-z_]\w*)\s*\(")
 LITERAL = re.compile(r"(?<![fF])(\"\"\".*?\"\"\"|'''.*?'''|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*')", re.S)
-OPEN_UNSURE = re.compile(r"\bopen\((?:[^(),]|\([^()]*\))*,(?!\s*(?:encoding|errors|newline|buffering|mode|['\"]))")
 WRITE_WORDS = re.compile(
     r"\b(" + "|".join(sorted(re.escape(w) for w in (WRITERS | COPIERS) if len(w) > 2 or w in ("rm", "cp", "mv")))
     + r")\b|>|::(write|append|delete|copy|move|replace)", re.I)
@@ -139,7 +127,6 @@ class Scope:
     whole: bool = False                      # 有沒有「一次改掉整個資料夾」的 git 指令
     restoring: bool = False
     sender: bool = False                     # AI 想替使用者送出關鍵字，或用指令另開一個 Claude 對話
-    unsure: bool = False                     # 檔名從上一個指令接過來，交給不認得的程式
 
     def guards_gates(self) -> bool:
         return self.looks(".claude/hooks/x")
@@ -337,227 +324,6 @@ def command_part(tokens: list[str]) -> list[str]:
     return tokens
 
 
-# 這些環境變數的內容會被當成程式執行：GIT_PAGER='rm 檔名' git log 真的會執行 rm
-RUNS_PROGRAM = re.compile(
-    r"^(GIT_(EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|SSH|SSH_COMMAND|ASKPASS|PROXY_COMMAND|EXEC_PATH|CONFIG\w*)|"
-    r"(GH_|MAN)?PAGER|(GH_)?(EDITOR|BROWSER)|VISUAL|SSH_ASKPASS|LESSOPEN|LESSCLOSE|BASH_ENV|ENV|PROMPT_COMMAND|"
-    r"LD_PRELOAD)$")
-# PowerShell 的「| % 名稱」：只是讀出這些資料；其他名稱（Delete、MoveTo……）可能是動作
-PROPERTIES = set("""name fullname basename extension directory directoryname length count line linenumber path
-    filename pattern matches value key id mode lastwritetime creationtime exists parent root tostring trim split
-    tolower toupper replace substring""".split())
-
-
-def variables(part: list[str]) -> list[tuple[str, str]]:
-    """指令前面、export、env 或 PowerShell 的 $env: 設定的環境變數：（名稱, 內容）。"""
-    words, found = unmask(part), []
-    given = re.match(r"^\$env:(\w+)\s*=\s*(.*)$", " ".join(words), re.S | re.I)
-    if given:
-        return [(given.group(1).upper(), given.group(2))]
-    for word in words:
-        pair = re.match(r"^([A-Za-z_]\w*)=(.*)$", word, re.S)
-        if pair:
-            found.append((pair.group(1), pair.group(2)))
-        elif word not in SHELL_WORDS | SHELL_ENDS | {"export", "declare"} and not word.startswith("-"):
-            break
-    return found
-
-
-def runs_program(name: str, value: str) -> bool:
-    """這個環境變數會叫別的程式執行嗎？內容是空的、數字，或只是查看的程式（cat、less）不算。"""
-    return bool(RUNS_PROGRAM.match(name)) and not (
-        not value or value.isdigit() or value.lower() in NOWHERE or only_looks(value, "Bash"))
-
-
-# 提到關卡時，只有這裡列出的選項算「確定只是查看」；沒列到的一律問人，所以新的寫法不用一個一個補。
-# 程式 → （單獨的字母, 後面要接內容的字母, 完整的名稱）。會執行別的程式或寫檔的選項故意不列，例如 git grep -O、rg --pre
-READ_OPTIONS = {name: (flags, valued, set(words.split())) for names, flags, valued, words in [
-    ("cat head tail less more nl wc tac rev cut tr uniq paste column comm cmp diff file stat ls dir tree md5sum "
-     "sha1sum sha256sum realpath basename dirname which type uname whoami hostname xxd od jq date mkdir md pwd cygpath",
-     "aAbBdDeEFghHiIklLmMNpPqQrRsStTuUvVwWxXyzZ1", "ncfd", """lines bytes count number help version color colour all
-     almost-all human-readable time-style sort reverse recursive directory classify full-time follow words chars
-     max-line-length check status quiet silent brief unified side-by-side width ignore-case ignore-all-space
-     ignore-space-change ignore-blank-lines strip-trailing-cr text label exclude new-file no-dereference dereference
-     delimiter fields characters complement only-delimited output-delimiter repeated unique delete squeeze-repeats
-     format printf null zero-terminated group-directories-first relative-to canonicalize-existing raw-output
-     compact-output arg argjson slurp null-input tab indent exit-status join-output date utc iso-8601 mime-type table
-     parents mode show-all show-ends show-tabs"""),
-    ("grep egrep fgrep rg", "abcEFGhHiIlLnNopPqrRsSTuUvVwxyzZ0", "eABCmfgtTdDMj", """include exclude exclude-dir
-     exclude-from color colour count ignore-case line-number no-line-number files-with-matches files-without-match
-     only-matching quiet silent recursive regexp file fixed-strings extended-regexp perl-regexp word-regexp
-     line-regexp invert-match no-filename with-filename no-messages max-count context after-context before-context
-     text binary-files null glob iglob type type-not hidden no-ignore files heading no-heading multiline
-     multiline-dotall pcre2 replace smart-case case-sensitive sort max-depth max-columns json stats follow vimgrep
-     column trim help version"""),
-    ("sort", "bcCdfghiMmnrRsuVz", "kotST", """output key field-separator unique reverse numeric-sort
-     general-numeric-sort human-numeric-sort version-sort ignore-case check stable zero-terminated random-sort
-     month-sort"""),
-    ("sed", "nErsuz", "el", "expression quiet silent regexp-extended separate null-data posix debug help version"),
-    ("awk gawk", "", "Fv", "field-separator assign version help"),
-    ("cp mv", "abdfiHLnpPrRTuvx", "tS", """archive recursive force interactive no-clobber preserve no-preserve parents
-     update verbose target-directory no-target-directory backup suffix dereference no-dereference one-file-system
-     strip-trailing-slashes help version"""),
-    ("rsync", "avzrnhtplgoDuPcmqRHAXxi", "", """archive verbose dry-run delete exclude include progress stats checksum
-     recursive update human-readable itemize-changes help version"""),
-    ("xargs", "0rtpx", "InPLdEsaj", """null no-run-if-empty verbose arg-file delimiter max-args max-procs replace
-     max-lines eof jobs"""),
-    ("uv", "qvnU", "p", """group directory project with python extra package only-group with-requirements from
-     no-group no-sync no-project isolated quiet verbose locked frozen all-groups all-extras no-dev dev only-dev exact
-     offline no-cache no-progress no-config active version help"""),
-    ("git-global", "pPv", "Cc", """no-pager paginate git-dir work-tree no-optional-locks literal-pathspecs version
-     help"""),
-    ("git", "abBcCdDEfFGhiIlLMnNpPqrRsStTuUvwWzZ01", "emAFGLS", """stat shortstat numstat name-only name-status
-     oneline graph decorate no-decorate all branches tags remotes format pretty abbrev abbrev-commit no-abbrev-commit
-     patch no-patch patch-with-stat raw color no-color word-diff word-diff-regex color-words color-moved cached staged
-     unified function-context ignore-all-space ignore-space-change ignore-space-at-eol ignore-blank-lines
-     ignore-cr-at-eol diff-algorithm diff-filter find-renames find-copies no-renames exit-code quiet check full-index
-     binary text relative no-relative merge-base no-index no-ext-diff no-textconv textconv first-parent merges
-     no-merges reverse follow since until after before author committer grep all-match invert-grep max-count skip date
-     date-order author-date-order topo-order left-right left-only right-only cherry-pick cherry-mark boundary
-     show-signature walk-reflogs reflog not glob porcelain short long branch show-stash untracked-files ignored
-     ahead-behind no-ahead-behind renames others modified deleted exclude exclude-standard exclude-from stage
-     error-unmatch full-name full-tree recurse-submodules name-object count line-number files-with-matches
-     files-without-match ignore-case word-regexp invert-match extended-regexp basic-regexp fixed-strings perl-regexp
-     only-matching heading break show-function context after-context before-context and or max-depth untracked
-     no-recursive recursive verify show-toplevel git-dir git-common-dir show-prefix abbrev-ref is-ancestor batch sort
-     contains no-contains merged no-merged show-current list heads get-url dirty match exact-match verbose message
-     file amend no-edit allow-empty all-files update intent-to-add force dry-run signoff author-date only include
-     cleanup fixup squash reset-author no-verify prune depth tags no-tags jobs set-upstream set-upstream-to
-     unset-upstream force-with-lease delete move copy ff ff-only no-ff abort continue skip-current onto autostash
-     no-autostash rebase no-rebase root create force-create orphan track no-track detach guess no-guess
-     discard-changes merge conflict ours theirs hard soft keep annotate get get-all get-regexp show-origin show-scope
-     global local system unset unset-all add name-only null path include-untracked no-commit commit log no-log no-stat
-     single-branch no-checkout lock reason help version source refs prefix remote push fetch"""),
-    ("gh", "adfhilqstw", "tbBHFRLSNmcjoXPrpuneJD", """title body body-file base head draft fill fill-first
-     fill-verbose label assignee reviewer milestone project json jq web comments limit state author search repo watch
-     required interval fail-fast name-only patch color log log-failed exit-status job verbose workflow branch event
-     commit user status created failed name dir pattern squash merge rebase delete-branch auto admin subject
-     match-head-commit add-label remove-label add-reviewer remove-reviewer method field raw-field header input
-     paginate slurp silent include cache comment approve request-changes attempt all public private source remote push
-     visibility description order sort reason notes-file target latest prerelease help version"""),
-    (" ".join(CHECKERS), "aAdfhilLqrRsSvVxXwCB", "knmcotWpje", """cov cov-report cov-branch no-cov cov-config
-     cov-fail-under cucumberjson junitxml tb maxfail lf ff last-failed failed-first collect-only durations import-mode
-     strict-markers strict-config no-header no-summary capture showlocals verbose quiet basetemp rootdir deselect
-     ignore ignore-glob setup-show exitfirst stepwise disable-warnings color cache-clear fix write apply apply-unsafe
-     fix-only autofix unsafe unsafe-fixes check diff select extend-select extend-ignore output-format output-file
-     output out json-output line-length target-version preview show-files show-settings no-cache config exclude
-     extend-exclude statistics watch exit-zero stdin-filename redact no-banner log-opts report-format report-path
-     source baseline-path log-level exit-code no-git staged format msg-template min-severity min-confidence persona
-     offline no-online-audits severity severity-level confidence-level recursive requirement no-deps disable-pip
-     strict ignore-vuln metrics json error timeout jobs max-children include omit branch show-missing skip-covered
-     fail-under html xml no-emit noEmit pretty version help"""),
-] for name in names.split()}
-# 參數只是文字的指令：-什麼都不會變成選項
-TEXT_ONLY = set("""echo printf test [ [[ true false : cd pushd popd read export unset set seq sleep for select break
-    continue return shift exit wait write-output write-host""".split())
-POWERSHELL_LOOK = {n for n in LOOK if "-" in n} | {"gc", "sls", "gci", "gi", "ft", "fl", "where", "?", "%", "foreach",
-                                                   "copy-item", "cpi", "copy", "move-item", "mi", "move"}
-POWERSHELL_OPTIONS = set("""path literalpath raw encoding totalcount tail head first last skip wait readcount
-    delimiter recurse filter include exclude depth name file directory hidden force pattern simplematch casesensitive
-    context allmatches list notmatch quiet property expandproperty unique index descending ascending line word
-    character sum average maximum minimum inputobject membername autosize wrap groupby hidetableheaders width compress
-    asarray ashashtable header algorithm referenceobject differenceobject includeequal excludedifferent passthru
-    syncwindow leaf parent extension leafbase childpath resolve pathtype erroraction outvariable ea format uformat
-    date seconds milliseconds id all syntax destination container confirm whatif erroractionpreference like notlike
-    match eq ne gt lt ge le in notin contains notcontains is isnot not and or replace split join f ceq cne clike
-    cmatch creplace imatch ireplace isplit csplit stream""".split())
-GH_USUAL = set("""pr issue run repo api release auth workflow search label browse status secret variable gist ruleset
-    cache project org""".split())
-FIND_OPTIONS = set("""name iname path ipath wholename regex iregex type maxdepth mindepth newer mtime mmin ctime cmin
-    atime amin size empty perm user group print print0 printf ls quit prune not o or a and true false follow depth
-    xdev mount regextype readable writable executable samefile links inum delete fprint fprintf fls exec execdir ok
-    okdir L H P""".split())
-# PowerShell 檔案或文字後面接的動作（.Split(…)），確定只是讀取或計算的
-READ_METHODS = PROPERTIES | set("""foreach where startswith endswith contains indexof lastindexof trimstart trimend
-    insert remove padleft padright gettype equals tochararray getenumerator adddays tolocaltime touniversaltime match
-    join format compareto readtoend readline close dispose add toarray""".split())
-
-
-def unlisted(name: str, words: list[str]) -> bool:
-    """有沒有名單上沒有的選項。"""
-    flags, valued, long = READ_OPTIONS.get(name, ("", "", set()))
-    i = 0
-    while i < len(words):
-        word, bare = words[i], words[i].lstrip("-")
-        i += 1
-        if word == "--":
-            return False
-        if not word.startswith("-") or not bare or bare[0].isdigit():
-            continue
-        plain = re.split(r"[=:]", bare)[0].lower()
-        if name in POWERSHELL_LOOK:          # PowerShell 的選項可以只寫開頭幾個字
-            if not any(known.startswith(plain) for known in POWERSHELL_OPTIONS):
-                return True
-        elif word.startswith("--"):
-            if bare.split("=", 1)[0] not in long:
-                return True
-        elif not (len(plain) > 3 and plain in POWERSHELL_OPTIONS and not name.startswith("git")):
-            for at, letter in enumerate(bare):
-                if letter in valued:         # 後面整段都是它的內容；沒有接著寫，就是下一個字
-                    i += at == len(bare) - 1
-                    break
-                if letter not in flags and not letter.isdigit():
-                    return True
-    return False
-
-
-def not_surely_reading(args: list[str]) -> bool:
-    """平常只是查看或複製的指令，用了名單上沒有的選項或動作。其他程式不在這裡判斷。"""
-    if not args or version_only(program(args[0]), args[1:]):
-        return False
-    name, rest = program(args[0]), args[1:]
-    if name in ("uv", "uvx", "xargs"):       # 前面是它自己的選項，後面是真正執行的指令
-        after = after_options(rest, XARGS_OPTIONS_WITH_VALUE if name == "xargs" else UV_OPTIONS_WITH_VALUE)
-        own = rest[:len(rest) - len(after)]
-        if name == "uv":
-            inner = after_options(after[1:], UV_OPTIONS_WITH_VALUE) if after[:1] == ["run"] else []
-            own += after[1:len(after) - len(inner)] if after[:1] == ["run"] else []
-            after = inner
-        return unlisted("xargs" if name == "xargs" else "uv", own) or not_surely_reading(after)
-    if INTERPRETER.match(name) and rest[:1] == ["-m"]:
-        return not_surely_reading(rest[1:])
-    if name == "git":
-        sub, more = git_parts(args)
-        own = args[1:len(args) - len(more) - bool(sub)]
-        if sub == "ls-files":                # -o 在這裡是列出還沒提交的檔案；在其他指令是寫檔
-            more = [a if a.startswith("--") else a.replace("o", "") if a.startswith("-") else a for a in more]
-        return unlisted("git-global", own) or (
-            sub in GIT_LOOK | GIT_USUAL and unlisted("git", more))
-    if name == "gh":
-        return bool(rest) and (rest[0] not in GH_USUAL or unlisted("gh", rest))
-    if name == "find":
-        own, inner = [], None
-        for arg in rest:                     # -exec 到 ; 或 + 之間，是另外要執行的指令
-            if inner is None:
-                own.append(arg)
-                inner = [] if arg in ("-exec", "-execdir", "-ok", "-okdir") else None
-            elif arg not in (";", "+"):
-                inner.append(arg)
-            elif not_surely_reading(inner):
-                return True
-            else:
-                inner = None
-        return any(a.startswith("-") and not a[1:2].isdigit() and a[1:] not in FIND_OPTIONS for a in own) or (
-            not_surely_reading(inner or []))
-    if name in ("%", "foreach-object", "foreach"):      # 「| % Delete」：直接叫每個檔案做一個動作
-        words = [a for a in rest if not a.startswith("-") and not a.isdigit()]
-        if words and words[0].lower() not in PROPERTIES:
-            return True
-    if name == "sed":                        # -i 直接改檔案，另外判斷
-        rest = [a for a in rest if not SED_IN_PLACE.match(a)]
-    return name not in TEXT_ONLY and (name in READ_OPTIONS or name in LOOK | POWERSHELL_LOOK) and unlisted(name, rest)
-
-
-def strange_method(text: str) -> bool:
-    """PowerShell 檔案自己的動作：(Get-Item 檔案).Delete()、.ForEach('Delete')。只認得讀取和計算的。"""
-    if re.search(r"\.(delete|moveto|copyto|appendtext|createtext|openwrite|create|open)\(", text, re.I):
-        return True
-    each = re.findall(r"\.foreach\(\s*([^\s;),]+)", text, re.I)
-    calls = re.findall(r"\.\s*(''|[$\w]+)\s*\(", LITERAL.sub("''", text))
-    return any(e.strip("'\"").lower() not in PROPERTIES for e in each) or any(
-        c.lower() not in READ_METHODS for c in calls)
-
-
 def after_options(args: list[str], with_value: set[str]) -> list[str]:
     i = 0
     while i < len(args) and args[i].startswith("-"):
@@ -581,13 +347,6 @@ def git_parts(tokens: list[str]) -> tuple[str, list[str]]:
     while i < len(tokens) and tokens[i].startswith("-"):
         i += 2 if tokens[i] in GIT_OPTIONS_WITH_VALUE else 1     # --work-tree=. 這種寫法本身就是一個
     return (tokens[i], tokens[i + 1:]) if i < len(tokens) else ("", [])
-
-
-def git_settings(tokens: list[str]) -> list[str]:
-    """git -c 名稱=值 的設定：可以叫 git 執行別的程式（別名、分頁程式）。只調整顯示方式的不算。"""
-    options = tokens[1:len(tokens) - len(git_parts(tokens)[1])]
-    return [options[i + 1] for i, a in enumerate(options[:-1])
-            if a == "-c" and not options[i + 1].startswith(("core.quotepath=", "color."))]
 
 
 def git_is_dangerous(tokens: list[str], cwd: Path) -> bool:
@@ -764,8 +523,6 @@ def copied(name: str, args: list[str], cwd: Path, scope: Scope) -> int:
     if not dest and words:
         dest = words.pop()
     level = written(words, cwd, scope) if name in MOVERS else OK
-    if name == "ln" and words:               # 幫檔案取第二個名字：之後改新名字，原本的檔案也會變
-        level = min(ASK, written(words, cwd, scope))
     if not dest:
         return max(level, LOOSE)
     folder = dest.endswith("/") or (not SPECIAL.search(dest) and to_path(expand_known(dest, cwd), cwd).is_dir())
@@ -784,9 +541,9 @@ def strange_calls(code: str, known: set[str]) -> bool:
     return bool({name.lower() for name in CALL.findall(code)} - known - own)
 
 
-def judge_code(code: str, cwd: Path, scope: Scope, given: list[str], name: str) -> int:
-    """寫在指令裡的一小段程式（python -c "…"、python - <<EOF）：提到要保護的檔案、又有會改檔案的寫法就擋；
-    不能確定只是讀取就問人。given 是接在程式後面的字（檔名可能從那裡傳進去）。"""
+def judge_code(code: str, cwd: Path, scope: Scope, given: list[str]) -> int:
+    """寫在指令裡的一小段程式（python -c "…"、python - <<EOF）：提到要保護的檔案、又有會改檔案的寫法就擋。
+    given 是接在程式後面的字（檔名可能從那裡傳進去）。"""
     mentions = bool(scope.mention.search(norm(code)))
     for word in given:
         if not word.startswith("-") and (touch(word, cwd, scope) in (ASK, BLOCK) or scope.mention.search(norm(word))):
@@ -794,24 +551,15 @@ def judge_code(code: str, cwd: Path, scope: Scope, given: list[str], name: str) 
     for word in PATH_IN_CODE.findall(code) + re.findall(r"['\"]([\w.-]+)['\"]", code):
         if word.strip("/.") and touch(word, cwd, scope) == BLOCK:     # 程式裡單獨的 / 多半是除號，不是根目錄
             mentions = True
-    if not mentions:
-        return OK
-    if CODE_WRITES.search(code):
-        return BLOCK
-    unsure = name in ("perl", "ruby") or OPEN_UNSURE.search(code) or strange_calls(code, READ_CALLS)
-    return ASK if unsure else OK
+    return BLOCK if mentions and CODE_WRITES.search(code) else OK
 
 
-def unknown(tokens: list[str], cwd: Path, scope: Scope) -> int:
-    """不認得的程式：指令裡提到要保護的檔案就問人。"""
+def another_claude(tokens: list[str], scope: Scope) -> int:
+    """不認得的程式：是不是另開一個 Claude。其他的由最後的「不在名單上就問」處理。"""
     if scope.guards_gates() and any(program(t) == "claude" for t in tokens if t):
         scope.sender = True
         return BLOCK
-    level = ASK if tokens and scope.mention.search(norm(tokens[0])) else OK
-    for word in [t for t in tokens[1:] if not t.startswith("-")] + option_values(tokens):
-        if touch(word, cwd, scope) in (ASK, BLOCK) or scope.mention.search(norm(word)):
-            level = ASK
-    return level
+    return OK
 
 
 def in_place(name: str, rest: list[str]) -> bool:
@@ -861,28 +609,7 @@ def downloads(name: str, rest: list[str], cwd: Path, scope: Scope) -> int:
         i += 1
     if by_url:                               # 用網址最後一段當檔名
         saved += [re.split(r"[?#]", w)[0].rsplit("/", 1)[-1] for w in words]
-    level = max([touch(s, cwd, scope) for s in saved], default=OK)
-    return max(level, unknown(["", *[w for w in words if "://" not in w], *[a for a in rest if "=" in a[:30]
-                                                                          and a.startswith("--")]], cwd, scope))
-
-
-def version_only(name: str, rest: list[str]) -> bool:
-    """整個指令只有「程式＋一個看版本或看說明的選項」（claude --version）。多了別的就照一般規則判斷：
-    python "-c程式" -h 會真的執行那段程式。例外只有兩種完整的寫法：py -3.12 --version 和 node -v。"""
-    if name == "py" and len(rest) == 2 and re.fullmatch(r"-\d+(\.\d+)?", rest[0]) and rest[1] == "--version":
-        return True
-    if name == "node" and rest == ["-v"]:
-        return True
-    return len(rest) == 1 and rest[0] in VERSION_OPTIONS and (name in HAS_VERSION or bool(INTERPRETER.match(name)))
-
-
-def awk_reads(rest: list[str]) -> bool:
-    return not any(a.startswith(("-i", "-f", "--include", "--file")) or AWK_WRITES.search(a) for a in rest)
-
-
-def gh_api_reads(rest: list[str]) -> bool:
-    """gh api 只是查詢（沒有指定別的動作、沒有送出內容）。"""
-    return not any(re.match(r"^(-X|--method|-f|-F|--field|--raw-field|--input)", a) for a in rest)
+    return max([touch(s, cwd, scope) for s in saved], default=OK)
 
 
 def carries_keyword(name: str, rest: list[str], data: list[str]) -> bool:
@@ -915,20 +642,15 @@ def judge_git(tokens: list[str], cwd: Path, scope: Scope) -> int:
     values = option_values(args) + [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--output"]
     level = max([touch(v, cwd, scope) for v in values if not v.startswith("refs/")], default=OK) \
         if sub in ("diff", "log", "show", "format-patch", "archive") else OK
-    level = max(level, unknown(["", *git_settings(tokens)], cwd, scope))
-    if sub == "config" and len([a for a in args if not a.startswith("-")]) > 1:      # 存下設定，裡面可以放指令
-        level = max(level, unknown(args, cwd, scope))
     if sub in ("rm", "mv"):
         return written(args, cwd, scope)
     if not git_is_dangerous(tokens, cwd):
-        return level if sub in GIT_LOOK | GIT_USUAL or not sub else max(level, unknown(args, cwd, scope))
+        return level
     files = args[args.index("--") + 1:] if "--" in args else [a for a in args if not a.startswith("-")]
     if sub in ("restore", "checkout", "checkout-index", "clean") and files:
         hit = written(files, cwd, scope)
         if hit == BLOCK:
             return ASK if scope.restoring else BLOCK
-        if hit == OK and not any(a in ("-f", "--force") for a in args):
-            return OK
     scope.whole = True
     return ASK
 
@@ -936,7 +658,9 @@ def judge_git(tokens: list[str], cwd: Path, scope: Scope) -> int:
 def judge_uv(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: list[str]) -> int:
     args = after_options(args, UV_OPTIONS_WITH_VALUE)
     sub, rest = (args[0], args[1:]) if args else ("", [])
-    if sub == "run" or (sub == "tool" and rest[:1] == ["run"]):
+    if sub == "tool":
+        rest = after_options(rest, UV_OPTIONS_WITH_VALUE)
+    if sub == "run" or (sub == "tool" and rest[:1] in (["run"], ["uvx"])):
         rest = rest if sub == "run" else rest[1:]
         for option in ("--directory", "--project"):
             if option in rest[:-1]:
@@ -946,12 +670,12 @@ def judge_uv(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: list[s
             inner = ["python", *inner]
         return judge_program(inner, cwd, scope, bodies, ins) if inner else OK
     inside = relative(cwd, scope.project) is not None and scope.looks("uv.lock")
-    if {"--help", "-h", "--dry-run", "--check"} & set(rest):
+    if {"--help", "-h", "--dry-run", "--check"} & set(rest) and sub != "tool":
         return OK
     loose = sub == "sync" and not {"--locked", "--frozen"} & set(rest)
     if loose or sub in ("add", "remove", "init", "version", "lock"):
         return BLOCK if inside else OK
-    return max(outputs(rest, cwd, scope), unknown(args, cwd, scope) if sub not in ("export", "sync", "tree") else OK)
+    return max(outputs(rest, cwd, scope), another_claude(args, scope))
 
 
 def judge_npm(args: list[str], cwd: Path, scope: Scope) -> int:
@@ -961,7 +685,7 @@ def judge_npm(args: list[str], cwd: Path, scope: Scope) -> int:
                       "prune", "init", "pkg", "version", "shrinkwrap", "link") or (sub == "audit" and "fix" in words)
     if changes and relative(cwd, scope.project) is not None and scope.looks("package.json"):
         return BLOCK
-    return unknown(args, cwd, scope)
+    return another_claude(args, scope)
 
 
 def judge_program(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: list[str]) -> int:
@@ -972,8 +696,27 @@ def judge_program(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: l
     if runs_hook(args[0], cwd, scope):
         return BLOCK
     data = [bodies[int(i[3:])][0] for i in ins if re.fullmatch(r"@內文\d+", i)]
-    if version_only(name, rest):
+    if view_part([name, *rest]):
         return OK
+    if must_match(args) and not outside(cwd, scope.project):
+        return max(ASK, judge_known(args, cwd, scope, bodies, ins, data))
+    return judge_known(args, cwd, scope, bodies, ins, data)
+
+
+def must_match(args: list[str]) -> bool:
+    """提交和專案固定的檢查：要完整符合名單才放行，不管有沒有提到關卡（--no-verify、--fix、-p 外掛都會問人）。"""
+    name = program(args[0])
+    if name == "uv":
+        inner = after_options(after_options(args[1:], UV_OPTIONS_WITH_VALUE)[1:], UV_OPTIONS_WITH_VALUE)
+        return bool(inner) and must_match(inner)
+    if INTERPRETER.match(name):
+        return args[1:3] == ["-m", "pytest"] or any(FIXED_CHECKS.search(norm(a)) for a in args[1:])
+    return name in ("pytest", "ruff") or (name == "git" and git_parts(args)[0] in ("add", "commit"))
+
+
+def judge_known(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: list[str], data: list[str]) -> int:
+    """不在名單上的程式：看它會改到哪些檔案。"""
+    name, rest = program(args[0]), args[1:]
     another = name == "claude" or (name in ("npx", "bunx") and any("claude-code" in a for a in rest))
     if scope.guards_gates() and (another or carries_keyword(name, rest, data)):
         scope.sender = True
@@ -985,13 +728,10 @@ def judge_program(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: l
     files = also_writes(name, rest)
     if files:
         return written(files, cwd, scope)
-    if name in LOOK or name in ("mkdir", "md"):
+    if name in LOOK or name in ("mkdir", "md", "gh", "sed", "sort", "awk", "gawk"):
         return OK
     if name == "git":
         return judge_git(args, cwd, scope)
-    if name == "gh":
-        changes = GH_LOCAL & set(rest[:3]) or (rest[:1] == ["api"] and not gh_api_reads(rest))
-        return unknown(args, cwd, scope) if changes else OK
     if name in SHELLS or name in ("eval", "iex", "invoke-expression"):
         at = next((i for i, a in enumerate(rest) if re.match(r"^(-[a-z]*c|-command|//?[ck])$", a, re.I)), None)
         if name not in SHELLS:
@@ -1002,9 +742,7 @@ def judge_program(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: l
                               else "Bash", cwd, scope)
         if data:
             return max(judge_text(d, "Bash", cwd, scope) for d in data)
-        return unknown(args, cwd, scope) if any(not a.startswith("-") for a in rest) else LOOSE
-    if name == "sed":
-        return unknown(args, cwd, scope) if any(SED_RUNS.search(a) for a in rest) else OK
+        return another_claude(args, scope) if any(not a.startswith("-") for a in rest) else LOOSE
     if INTERPRETER.match(name):
         return judge_interpreter(name, rest, cwd, scope, bodies, ins, data)
     if name in ("curl", "wget"):
@@ -1026,16 +764,12 @@ def judge_program(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: l
         level = judge_program(inner, cwd, scope, bodies, [])
         changes = inner and (program(inner[0]) in WRITERS | COPIERS | {"sed", "perl"} | SHELLS)
         reads = inner and program(inner[0]) in ("sed", "perl") and not in_place(program(inner[0]), inner[1:])
-        if inner and not changes and not part_only_looks(inner):
-            scope.unsure = True              # 不認得的程式：前面列出過要保護的檔案，就問人
         return max(level, LOOSE) if changes and not reads else level
     if name in WRITERS:
         return written(rest, cwd, scope)
     if name in COPIERS:
         return copied(name, rest, cwd, scope)
-    if name == "sort" or (name in ("awk", "gawk") and awk_reads(rest)):
-        return OK
-    return unknown(args, cwd, scope)
+    return another_claude(args, scope)
 
 
 def runs_hook(word: str, cwd: Path, scope: Scope) -> bool:
@@ -1050,21 +784,23 @@ def judge_interpreter(name: str, rest: list[str], cwd: Path, scope: Scope, bodie
     code_option = PYTHON_CODE if name.startswith("py") else OTHER_CODE
     i = 0
     while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":
+        if judge_code(rest[i], cwd, scope, rest[i + 1:]) == BLOCK:      # 程式可以黏在選項後面：-c程式
+            return BLOCK
         if rest[i] == "-m" and i + 1 < len(rest):
             if any(runs_hook(a, cwd, scope) for a in rest):
                 return BLOCK
             return judge_program(rest[i + 1:], cwd, scope, bodies, ins)
         if code_option.match(rest[i]) and i + 1 < len(rest):
-            return judge_code(rest[i + 1], cwd, scope, rest[i + 2:], name)
+            return judge_code(rest[i + 1], cwd, scope, rest[i + 2:])
         i += 2 if rest[i] in INTERPRETER_OPTIONS_WITH_VALUE else 1
     script = rest[i] if i < len(rest) else "-"
     if script == "-":
-        return max(judge_code(d, cwd, scope, rest[i + 1:], name) for d in data) if data else LOOSE
+        return max(judge_code(d, cwd, scope, rest[i + 1:]) for d in data) if data else LOOSE
     if runs_hook(script, cwd, scope):
         return BLOCK
     if SAFE_SCRIPTS.search(norm(script)):
         return outputs(rest[i + 1:], cwd, scope)
-    return unknown(rest[i:], cwd, scope)
+    return another_claude(rest[i:], scope)
 
 
 def judge_find(args: list[str], cwd: Path, scope: Scope, bodies: list) -> int:
@@ -1108,6 +844,8 @@ def fill(word: str, known: dict[str, str]) -> str:
 
 def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) -> int:
     """整個指令：每一段都看，回傳最嚴重的那一段。"""
+    if only_looks(cmd, shell):
+        return OK
     powershell = shell == "PowerShell"
     text, bodies = flatten(cmd, powershell)
     if powershell:
@@ -1119,11 +857,9 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
         return BLOCK if WRITE_WORDS.search(cmd) else ASK
     known = simple_variables([part for _, part in pieces if part])
     # spots：現在可能在哪些資料夾（cd 可能失敗、也可能只在括號或管線裡有效，不確定就兩邊都看）
-    spots, lost, level, listing, outer, made, backup = [cwd], False, OK, False, [], set(), []
+    spots, lost, level, outer, made, backup = [cwd], False, OK, [], set(), []
     seen: list[tuple[list[str], list[Path]]] = []
-    loops: set[str] = set()                  # 迴圈的變數：檔名一個一個放進來
     carrying = False                         # 前一段印出使用者的關鍵字，用 | 接給這一段
-    exported = False                         # 檔名放進環境變數：後面的程式都讀得到
     for n, (sign, part) in enumerate(pieces):
         for ch in sign if not powershell else "":
             if ch == "(":
@@ -1138,37 +874,26 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
         seen.append((part, spots))
         args, outs, ins = redirects(command_part(part))
         carrying = carrying and sign == "|"
-        if carrying and scope.guards_gates() and args and not (part_only_looks(part) or program(args[0]) in (
-                WRITERS | {"python", "python3", "py", "node", "uv", "git", "gh"})):
+        if carrying and scope.guards_gates() and args and receiver(args) not in LOOK | WRITERS | {
+                "sort", "sed", "awk", "python", "python3", "py", "node", "uv", "git", "gh"}:
             scope.sender = True
         carrying = carrying or any(KEYWORD.search(a) for a in args)
         now = BLOCK if scope.sender else OK
         for here in spots:
             now = max([now, *[touch(o, here, scope) for o in outs], judge_program(args, here, scope, bodies, ins)])
-        for name, value in variables(part):
-            if runs_program(name, value):    # 真的會執行：照指令檢查，看不出來也要問人
-                now = max(now, judge_text(value, "Bash", spots[0], scope, depth + 1),
-                          ASK if scope.guards_gates() else OK)
-            elif scope.mention.search(norm(value)) and not part_only_looks(part):
-                now = max(now, ASK)          # 檔名放在前面的設定裡，交給後面的程式
-        if exported and args and not part_only_looks(part):
-            now = max(now, ASK)
-        exported = exported or (part[0] in ("export", "declare") or part[0].lower().startswith("$env:")) and any(
-            scope.mention.search(norm(value)) for _, value in variables(part))
-        if not_surely_reading(args):
-            scope.unsure = True
-            near = [touch(a, h, scope) for a in args[1:] if not a.startswith("-") for h in spots]
-            now = max(now, ASK if scope.mention.search(norm(text)) or max(near, default=OK) >= ASK else OK)
+        given = {w.split("=", 1)[0] for w in part[:len(part) - len(command_part(part))] if "=" in w}
+        if args and given - QUIET_SETTINGS and (program(args[0]) == "git" or must_match(args)):
+            now = max(now, ASK)              # 前面放環境變數：可能指定要執行的程式（GIT_PAGER、PYTEST_ADDOPTS）
+        # 不在名單上、會寫檔，或舊守門員不認得的查看指令：它的每個字都看看是不是要保護的檔案
+        if args and (outs or program(args[0]) in ("sort", "gh", "find") or git_parts(args)[0] in OLD_UNSURE
+                     or not view_part([program(args[0]), *args[1:]], powershell)):
+            for here in spots:
+                found = words_in(part) + ["."] * (program(args[0]) == "find")
+                if any([touch(w, here, scope) >= ASK for w in found]):
+                    now = max(now, ASK)
         if lost and now == OK and (outs or (args and program(args[0]) in WRITERS | COPIERS)):
             now = LOOSE                      # 不知道現在在哪個資料夾
         level = max(level, now)
-        if args and program(args[0]) in ("for", "foreach", "read"):
-            if program(args[0]) == "read" or ("/" not in args and any([listed(part, h, scope) for h in spots])):
-                loops |= {a.lstrip("$") for a in args[1:]}
-        elif (args and not part_only_looks(part)
-              and program(args[0]) not in WRITERS | COPIERS | {"mkdir", "md", "curl", "wget", "gh"}
-              and any(v in loops for a in args for v in re.findall(r"\$\{?(\w+)", a))):
-            scope.unsure = True              # 迴圈把檔名交給不認得的程式：列出過要保護的檔案，就問人
         if args and program(args[0]) in ("mkdir", "md"):
             made |= {to_path(expand_known(a, here), here) for a in args[1:] for here in spots}
         if len(args) > 1 and program(args[0]) in ("cd", "pushd", "set-location", "sl"):
@@ -1189,65 +914,218 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
                     spots = [here, *spots]
     if re.search(r"::(write|append|delete|copy|move|replace)", text, re.I) and scope.mention.search(norm(text)):
         return BLOCK                         # PowerShell 直接呼叫 .NET 改檔案
-    if powershell and scope.mention.search(norm(text)) and strange_method(text):
-        level = max(level, ASK)
     inner = substitutions(text) if not powershell else []
     inner += [s for body, runs in bodies if runs for s in substitutions(body)]
     for piece in inner:
         level = max(level, judge_text(piece, shell, cwd, scope, depth + 1))
-    if level == LOOSE or (scope.unsure and level == OK):
-        listing = any([listed(p, here, scope) for p, places in seen for here in places])
+    body_words = {folder_of(w) for body, _ in bodies for w in re.split(r"[\s\x27\x22();]+", body)}
+    if any([touch(w, here, scope) >= ASK for w in body_words for here in spots]):
+        level = max(level, ASK)              # 內文（多半是一段程式）裡有要保護的檔案或資料夾
+    # 檔名從前一段接過來（| 、迴圈、$( )）：看前面列出過哪些檔案
+    chained = level == LOOSE or re.search(r"\||\$\(|`|<\(|\bfor", text)
+    listing = chained and any([listed(p, here, scope) for p, places in seen for here in places])
+    known_file = listing or scope.mention.search(norm(cmd)) or scope.mention.search(norm(text))
     if level == LOOSE:                       # 看不出改哪個檔案：指令裡提到，或前面列出過要保護的檔案，就擋
-        return BLOCK if listing or scope.mention.search(norm(text)) else OK
-    return ASK if listing and level == OK else level
+        return BLOCK if known_file else OK
+    return max(level, ASK) if known_file else level      # 不在純查看名單上：至少問人
+
+
+QUIET_SETTINGS = {"PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE"}
+OLD_UNSURE = {"cat-file", "check-ignore", "merge-base", "ls-tree"}
+
+
+def folder_of(word: str) -> str:
+    """有萬用字元的字只看它在哪個資料夾，不去掃描檔案（內文裡的 * 可能是乘號，掃整顆硬碟會逾時）。"""
+    cut = re.split(r"[*?\[]", word)[0]
+    return word if cut == word else cut.rsplit("/", 1)[0] + "/" if "/" in cut else "."
+
+
+def receiver(args: list[str]) -> str:
+    """真正收到前一段內容的程式（xargs 後面那個）。"""
+    inner = after_options(args[1:], XARGS_OPTIONS_WITH_VALUE) if program(args[0]) in ("xargs", "parallel") else args
+    return program(inner[0]) if inner else ""
+
+
+def words_in(part: list[str]) -> list[str]:
+    """一段指令裡像檔名的字：參數、選項或環境變數的內容、夾帶的程式裡的路徑。"""
+    found = []
+    for word in unmask(part):
+        plain = not re.search(r"[\s'\"();]", word)
+        found += [word.split("=", 1)[-1]] if plain else PATH_IN_CODE.findall(word)
+    return [w for w in found if w.strip("/.-") or w in (".", "..")]
+
+
+# ---- 純查看名單：整個指令都在名單上才放行；提到要保護的檔案、又不在名單上，一律問人 ----
+# 程式 → （單獨的字母, 後面要接內容的字母, 完整的名稱）。會寫檔、會執行別的程式的選項不可以加進來。
+DIFF = ("pswz0123456789", "nUSGL", "stat shortstat numstat name-only name-status oneline graph all cached staged "
+        "format pretty no-color word-diff since until author grep follow no-patch reverse merges no-merges "
+        "first-parent diff-filter date abbrev-commit")
+GREP = ("nrRiEFPowlLcvhHqs", "eABCm", "include exclude exclude-dir")
+VIEW = {name: rule for names, rule in {
+    "cat": ("nA", "", ""), "head tail": ("0123456789", "nc", ""), "wc": ("lwcm", "", ""), "grep": GREP,
+    "ls": ("lahARrtdS1", "", ""), "diff": ("urqNw", "", ""), "sort": ("unrV", "kt", ""), "uniq": ("cdu", "", ""),
+    "cut": ("", "dfc", ""), "tr": ("dsc", "", ""), "sed": ("nE", "", ""), "cd pwd which sha256sum": ("", "", ""),
+    "jq": ("rc", "", ""), "cmp": ("s", "", ""),
+}.items() for name in names.split()}
+FIND = {"-name", "-iname", "-path", "-type", "-maxdepth", "-not", "-o"}
+GIT = {
+    "status": ("sb", "", "short branch porcelain"), "diff": DIFF, "log": DIFF, "show": DIFF, "blame": ("sw", "L", ""),
+    "grep": GREP, "ls-files": ("sco", "", "others exclude-standard cached"), "ls-tree": ("r", "", "name-only"),
+    "rev-parse": ("", "", "short abbrev-ref show-toplevel verify"), "check-ignore": ("vq", "", ""),
+    "merge-base": ("", "", ""), "cat-file": ("pte", "", ""), "branch": ("arv", "", "show-current list"),
+    "remote": ("v", "", ""),
+    # 不是查看，但每次提交都要用；沒有列出的選項（例如 --no-verify）照樣問人
+    "add": ("Au", "", ""), "commit": ("qa", "mF", "amend no-edit"),
+}
+GH = {"pr view", "pr list", "pr checks", "pr diff", "run view", "run list", "issue view", "issue list"}
+GH_OPTIONS = ("", "LRq", "json jq limit repo log log-failed branch state")
+# 專案自己的檢查：結果檔只能是 CLAUDE.md〈指令〉裡寫的那幾個
+PYTEST = ("qvx", "k", "cov no-cov lf tb no-header")
+PYTEST_OUT = {"--cov-report=term", "--cov-report=json:coverage.json", "--cucumberjson=report.json",
+              "--junitxml=report.xml"}
+REPORT = ("", "", "junit mutation coverage-json spec-mutation security changed-since")
+VERSION = re.compile(r"(python3?|py( -\d(\.\d+)?)?|node|npm|uv|git|gh|claude|pytest|ruff) --(version|help)|node -v")
+SED_PRINT = re.compile(r"((\d+|\$|/[^/\\]+/)(,(\d+|\$|/[^/\\]+/))?p(;|$))+")
+POWERSHELL = {
+    "get-content": "path literalpath raw encoding totalcount tail head", "test-path": "path literalpath",
+    "get-childitem": "path literalpath recurse filter file directory name force", "get-item": "path literalpath",
+    "select-string": "path literalpath pattern simplematch context casesensitive encoding",
+    "select-object": "first last skip expandproperty property", "measure-object": "line word character",
+    "sort-object": "property unique descending", "set-location": "path literalpath", "get-location": "",
+}
+QUIET = re.compile(r"(2>&1|[12&]?>[ \t]*/dev/null)(?=[\s;|&]|$)")
+QUIET_POWERSHELL = re.compile(r"(2>&1|2>[ \t]*\$null)(?=[\s;|]|$)", re.I)
+QUOTED_HEREDOC = re.compile(r"<<(['\"])(\w+)\1[ \t]*\n(.*?\n)?\2(?=\n|$)", re.S)
+RUNS_INSIDE = re.compile(r"`|\$[\w({@*#?!$-]")          # 雙引號裡的變數和 $( )
+
+
+def plain_words(cmd: str, powershell: bool) -> list[list[str]] | None:
+    """把指令拆成一段一段的字。只認得最單純的寫法：看到變數、括號、寫入檔案、放到背景，就回傳 None（看不懂）。"""
+    parts: list[list[str]] = [[]]
+    word, i, escape = None, 0, "`" if powershell else "\\"
+    if "\r" in cmd.replace("\r\n", "\n") or (powershell and re.search("[‘’‚‛“”„–—―]", cmd)):
+        return None                          # PowerShell 把這些全形引號和長橫線也當成引號和減號
+    cmd = cmd.replace("\r\n", "\n") + "\n"
+    while i < len(cmd):
+        ch = cmd[i]
+        quiet = (QUIET_POWERSHELL if powershell else QUIET).match(cmd, i) if word is None else None
+        if quiet:
+            i = quiet.end()
+        elif ch in " \t\n;|&":
+            if word is not None:
+                parts[-1].append(word)
+                word = None
+            two = cmd[i:i + 2] in ("&&", "||")
+            if ch == "&" and not two:
+                return None
+            if ch in "\n;|&" and parts[-1]:
+                parts.append([])
+            i += 2 if two else 1
+        elif ch == "#" and word is None:
+            i = cmd.index("\n", i)
+        elif ch in "'\"":
+            end = i + 1
+            while end < len(cmd) and cmd[end] != ch:
+                end += 2 if ch == '"' and cmd[end] == escape else 1
+            text = cmd[i + 1:end]
+            if end >= len(cmd) or (ch == '"' and RUNS_INSIDE.search(re.sub(r"\\[$`\\]", "", text))) or (
+                    powershell and '"' in text):
+                return None
+            if ch == '"' and not powershell:
+                text = re.sub(r'\\([$`"\\])', r"\1", text)
+            word, i = (word or "") + text, end + 1
+        elif not powershell and (body := QUOTED_HEREDOC.match(cmd, i)) and "\n" not in cmd[i:body.start(2)]:
+            i = body.end()                   # <<'EOF' 的內文只是文字，交給名單上的程式讀
+        elif ch in "`$(){}<>" or (powershell and ch in "@[]") or (word is None and ch in "*?["):
+            return None
+        elif ch == "\\" and not powershell:
+            if cmd[i + 1] != "\n":
+                word = (word or "") + cmd[i + 1]
+            i += 2
+        else:
+            word, i = (word or "") + ch, i + 1
+    return [p for p in parts if p]
+
+
+def only_listed(words: list[str], rule: tuple[str, str, str]) -> bool:
+    """每個選項都在名單上。選項後面接的內容不跳過：它自己如果是減號開頭，也要在名單上。"""
+    flags, valued, names = rule
+    for word in words:
+        if word.startswith("--"):
+            if word != "--" and word[2:].split("=", 1)[0] not in names.split():
+                return False
+        elif word.startswith("-") and len(word) > 1:
+            rest = word[1:].lstrip(flags) if flags else word[1:]
+            if rest and rest[0] not in valued:
+                return False
+    return True
+
+
+def view_part(words: list[str], powershell: bool = False) -> bool:
+    """這一段是不是名單上的寫法。"""
+    name, rest = words[0], words[1:]
+    names = [w for w in rest if not w.startswith("-")]
+    if VERSION.fullmatch(" ".join(words)):
+        return True
+    if name == "git":
+        while rest[:1] and rest[0].startswith("-"):
+            if rest[0] == "--no-pager":
+                rest = rest[1:]
+            elif rest[0] == "-C" or rest[:2] == ["-c", "core.quotepath=false"]:
+                rest = rest[2:]
+            else:
+                return False
+        if not rest or rest[0] not in GIT or (rest[0] in ("branch", "remote") and len(rest) > 1 and not all(
+                w.startswith("-") for w in rest[1:])):
+            return False
+        return only_listed(rest[1:], GIT[rest[0]])
+    if name == "gh":
+        return " ".join(rest[:2]) in GH and only_listed(rest[2:], GH_OPTIONS)
+    if name == "uv" and rest[:1] == ["run"]:
+        rest = rest[1:]
+        while rest and rest[0].startswith("-"):
+            if rest[0] in ("--group", "--only-group") and re.fullmatch(r"\w+", "".join(rest[1:2])):
+                rest = rest[2:]
+            elif rest[0] in ("--no-sync", "--no-project", "--quiet"):
+                rest = rest[1:]
+            else:
+                return False
+        return bool(rest) and rest[0] in ("pytest", "ruff", "python") and view_part(rest)
+    if name == "ruff":
+        return rest[:1] == ["check"] and only_listed(rest, ("", "", "output-format"))
+    if name == "python" and rest[:2] == ["-m", "pytest"]:
+        name, rest, names = "pytest", rest[2:], names[1:]
+    if name == "pytest":
+        paths = [w for i, w in enumerate(rest) if w in names and rest[max(i - 1, 0)] != "-k"]
+        return all(re.match(r"tests(/|$)", w) and ".." not in w for w in paths) and only_listed(
+            [w for w in rest if w not in PYTEST_OUT], PYTEST)
+    if name == "python":
+        return rest in (["tools/eol_check.py"], ["tools/check_env.py"], ["tools/spec_mutation.py"],
+                        ["tools/spec_mutation.py", "--out", "spec-mutation.json"]) or (
+            rest[:1] == ["tools/report.py"] and only_listed(rest[1:], REPORT))
+    if powershell:
+        options = POWERSHELL.get(name.lower())
+        return options is not None and all(w[1:].lower() in options.split() for w in rest if w.startswith("-"))
+    if name in ("echo", "printf"):
+        return True
+    if name == "find":
+        return all(w in FIND for w in rest if w.startswith("-"))
+    if name == "uniq" and names:             # 第二個檔名是輸出
+        return False
+    if name == "sed" and not ("-n" in rest and names and SED_PRINT.fullmatch(names[0])):
+        return False
+    return name in VIEW and only_listed(rest, VIEW[name])
 
 
 def only_looks(cmd: str, shell: str) -> bool:
-    """這個指令只是看檔案、跑測試、存進本機的提交？（關卡被改動、還沒有人同意時，只放行這些）"""
-    text, bodies = flatten(cmd, shell == "PowerShell")
-    parts = segments(text.replace("\\", "/") if shell == "PowerShell" else text)
-    if parts is None or substitutions(text) or any(runs and substitutions(b) for b, runs in bodies):
+    """整個指令的每一段都在純查看名單上。關卡被改動、還沒有人同意時，也只放行這些。"""
+    powershell = shell == "PowerShell"
+    parts = plain_words(cmd, powershell)
+    if parts is None or not all(view_part(p, powershell) for p in parts):
         return False
-    return all(part_only_looks(p) for p in parts)
-
-
-def part_only_looks(part: list[str]) -> bool:
-    args, outs, _ = redirects(command_part(part))
-    if outs or not_surely_reading(args) or any(runs_program(*pair) for pair in variables(part)):
-        return False
-    if not args:
-        return True
-    name, rest = program(args[0]), args[1:]
-    if version_only(name, rest):
-        return True
-    if in_place(name, rest) or also_writes(name, rest):
-        return False
-    if name == "uv":
-        rest = after_options(rest, UV_OPTIONS_WITH_VALUE)
-        return rest[:1] == ["run"] and part_only_looks(after_options(rest[1:], UV_OPTIONS_WITH_VALUE) or ["?"])
-    if INTERPRETER.match(name):
-        rest = [a for a in rest if a not in ("-B", "-I", "-u")]
-        if rest[:1] == ["-m"]:
-            return part_only_looks(rest[1:])
-        return bool(rest) and bool(SAFE_SCRIPTS.search(norm(rest[0])))
-    if name == "git":
-        sub, more = git_parts(args)
-        if git_settings(args) or any(a.startswith("--output") for a in more):
-            return False
-        return sub in GIT_LOOK or (sub == "branch" and all(a in GIT_BRANCH_LOOK for a in more))
-    if name == "gh":
-        return len(rest) > 1 and (rest[1] in GH_LOOK or (rest[0] == "api" and gh_api_reads(rest)))
-    if name in CHECKERS:
-        return not FIX_OPTIONS & set(rest) and rest[:1] != ["format"]
-    if name == "sed":
-        return not any(SED_RUNS.search(a) for a in rest)
-    if name in ("awk", "gawk"):
-        return awk_reads(rest)
-    if name == "find":
-        return not any(a.startswith(("-exec", "-ok", "-delete", "-fprint", "-fls")) for a in rest)
-    if name == "xargs":
-        return part_only_looks(after_options(rest, XARGS_OPTIONS_WITH_VALUE))
-    return name in LOOK or name == "sort"
+    # 換了資料夾，python tools/… 就不一定是這個專案的程式
+    moved = any(p[0].lower() in ("cd", "set-location") for p in parts)
+    return not (moved and any({"python", "pytest"} & set(p) for p in parts))
 
 
 # ---- 能改檔案、能執行指令的工具 ----

@@ -108,6 +108,12 @@ def project(tmp_path, capsys, monkeypatch):
     return made
 
 
+def expecting(cases: list) -> list[tuple]:
+    """每個例子配上預期的回答：最後有寫「問人」或「擋下」就照寫的，沒寫就是「放行」。"""
+    given = [case if isinstance(case, tuple) else (case,) for case in cases]
+    return [case if case[-1] in ("問人", "擋下") else (*case, "放行") for case in given]
+
+
 # ---- 一、用指令改關卡檔案：直接擋下 ----
 
 @pytest.mark.parametrize("command", [
@@ -461,40 +467,40 @@ def test_紀錄被偷改_擋住_使用者自己可以恢復(project, name):
     assert project.edit("app/a.py")[0] == "放行"
 
 
-# ---- 八、平常的動作不可以誤擋 ----
+# ---- 八、平常的動作不可以誤擋（標「問人」的：提到關卡，但不在純查看名單上）----
 
-@pytest.mark.parametrize("command", [
+@pytest.mark.parametrize(("command", "expected"), expecting([
     "cat CLAUDE.md",
     "grep -n 'rm -rf' CLAUDE.md pyproject.toml",
-    "cat CLAUDE.md > copy.txt",
-    "cp CLAUDE.md copy.txt",
-    "awk '{print $1}' pyproject.toml | sort | uniq",
-    "python -c \"print(open('pyproject.toml').read())\"",
-    "python - <<'EOF'\nimport json\nprint(json.load(open('package.json')))\nEOF",
+    ("cat CLAUDE.md > copy.txt", "問人"),
+    ("cp CLAUDE.md copy.txt", "問人"),
+    ("awk '{print $1}' pyproject.toml | sort | uniq", "問人"),
+    ("python -c \"print(open('pyproject.toml').read())\"", "問人"),
+    ("python - <<'EOF'\nimport json\nprint(json.load(open('package.json')))\nEOF", "問人"),
     "git add .claude/settings.json",
     "git commit -m '改 CLAUDE.md'",
     "git commit -q -F - <<'EOF'\n改 .claude/settings.json 和 CLAUDE.md\n\n- 不可以 rm specs/x.feature\n\n"
     "Co-Authored-By: Claude Code <noreply@anthropic.com>\nEOF",
-    "gh pr create --title 改規則 --body-file - <<'EOF'\n改了 `CLAUDE.md` > 說明\nEOF",
-    "cat > notes.txt <<'EOF'\nCLAUDE.md 和 pyproject.toml 的筆記\nEOF",
+    ("gh pr create --title 改規則 --body-file - <<'EOF'\n改了 `CLAUDE.md` > 說明\nEOF", "問人"),
+    ("cat > notes.txt <<'EOF'\nCLAUDE.md 和 pyproject.toml 的筆記\nEOF", "問人"),
     "uv run --group dev ruff check .",
     "uv run --group dev pytest --cov --cov-report=json:coverage.json --junitxml=report.xml",
     "uv run --group dev python tools/spec_mutation.py --out spec-mutation.json",
-    "uv run --no-project python tools/report.py report.json --security security.json --out report.md",
-    "uv run --only-group security zizmor .github/workflows/ > zizmor.json",
-    "uv run --only-group security bandit -r . -f json -o bandit.json",
+    ("uv run --no-project python tools/report.py report.json --security security.json --out report.md", "問人"),
+    ("uv run --only-group security zizmor .github/workflows/ > zizmor.json", "問人"),
+    ("uv run --only-group security bandit -r . -f json -o bandit.json", "問人"),
     "uv sync --locked --all-groups",
     "npm ci --ignore-scripts",
-    "rm copy.txt && cat CLAUDE.md",
+    ("rm copy.txt && cat CLAUDE.md", "問人"),
     "mkdir -p docs/new",
     "git switch main",
-    "find specs -name '*.feature' -exec cat {} +",
-    "S=/tmp/試驗; mkdir -p $S; cp CLAUDE.md $S/copy.md; cat CLAUDE.md > \"$S/$(date +%s).txt\"",
-    "uv sync --help | grep locked; cat pyproject.toml",
-])
-def test_平常的查詢_檢查_提交_不可以誤擋(project, command):
+    ("find specs -name '*.feature' -exec cat {} +", "問人"),
+    ("S=/tmp/試驗; mkdir -p $S; cp CLAUDE.md $S/copy.md; cat CLAUDE.md > \"$S/$(date +%s).txt\"", "問人"),
+    ("uv sync --help | grep locked; cat pyproject.toml", "問人"),
+]))
+def test_平常的查詢_檢查_提交_不可以誤擋(project, command, expected):
     answer, reason = project.bash(command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 @pytest.mark.parametrize("command", [
@@ -710,51 +716,51 @@ def test_停下來時_會改檔案的都不可以(project, command):
     assert project.bash(command)[0] == "擋下"
 
 
-@pytest.mark.parametrize("command", [
-    "find . \\( -name '*.md' -o -name '*.py' \\) | sort | nl",
+@pytest.mark.parametrize(("command", "expected"), expecting([
+    ("find . \\( -name '*.md' -o -name '*.py' \\) | sort | nl", "擋下"),      # 標「擋下」的不在純查看名單上
     "git check-ignore -v node_modules",
     "git merge-base main HEAD",
     "git branch -r",
     "git -C . status --short",
     "git cat-file -p HEAD:CLAUDE.md",
     "git --version && uv --version && claude --version && py -3.12 --version",
-    "awk '{print $1}' CLAUDE.md",
+    ("awk '{print $1}' CLAUDE.md", "擋下"),
     "grep '>' CLAUDE.md",
     "grep -E 'a|b' CLAUDE.md | sort -u",
     "sed -n '1,5p' CLAUDE.md",
     "jq keys package.json",
-    "gh api repos/x/y/pulls",
-])
-def test_停下來時_純查看都可以(project, command):
+    ("gh api repos/x/y/pulls", "擋下"),
+]))
+def test_停下來時_純查看都可以(project, command, expected):
     project.write("CLAUDE.md", "被改了\n")
     answer, reason = project.bash(command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
-# ---- 十三、第 1 輪審查：純查詢不可以誤擋 ----
+# ---- 十三、第 1 輪審查：純查詢不可以誤擋（標「問人」的不在純查看名單上）----
 
-@pytest.mark.parametrize("command", [
+@pytest.mark.parametrize(("command", "expected"), expecting([
     "grep '>' CLAUDE.md",
     "grep -c '|' CLAUDE.md",
     "grep -n \"a;b && c > d\" CLAUDE.md pyproject.toml",
     "grep -n \\> CLAUDE.md",
     "find . \\( -name '*.md' -o -name '*.feature' \\) | sort",
-    "find specs -name '*.feature' -exec grep -l 功能 {} \\;",
-    "P=/tmp/x; git -C \"$P\" check-ignore -v .claude/settings.json; which py; py -3.12 --version",
-    "python -c \"import json; print(sorted(json.load(open('package.json', encoding='utf-8')).keys()))\"",
-    "python - <<'EOF'\nfrom pathlib import Path\n"
-    "for line in Path('CLAUDE.md').read_text(encoding='utf-8').splitlines():\n"
-    "    if line.startswith('#') and len(line) > 3:\n        print(line.strip())\nEOF",
+    ("find specs -name '*.feature' -exec grep -l 功能 {} \\;", "問人"),
+    ("P=/tmp/x; git -C \"$P\" check-ignore -v .claude/settings.json; which py; py -3.12 --version", "問人"),
+    ("python -c \"import json; print(sorted(json.load(open('package.json', encoding='utf-8')).keys()))\"", "問人"),
+    ("python - <<'EOF'\nfrom pathlib import Path\n"
+     "for line in Path('CLAUDE.md').read_text(encoding='utf-8').splitlines():\n"
+     "    if line.startswith('#') and len(line) > 3:\n        print(line.strip())\nEOF", "問人"),
     "sed -n '/now here/p' CLAUDE.md",
-    "curl -s https://example.com/CLAUDE.md",
+    ("curl -s https://example.com/CLAUDE.md", "問人"),
     "git log --oneline -- CLAUDE.md && git show HEAD:CLAUDE.md",
-    "(cd app && ls); cat CLAUDE.md",
+    ("(cd app && ls); cat CLAUDE.md", "問人"),
     "perl -ne 'print if /a/' app/a.py",
     "mkdir -p /tmp/試驗x && cd /tmp/試驗x && rm -rf specs",
-])
-def test_審查員找到的誤擋_純查詢要放行(project, command):
+]))
+def test_審查員找到的誤擋_純查詢要放行(project, command, expected):
     answer, reason = project.bash(command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 # ---- 十四、第 1 輪審查：關鍵字只能由使用者自己打 ----
@@ -778,20 +784,20 @@ def test_AI_不可以用指令送出關鍵字或另開對話(project, command):
     assert "自己打" in reason
 
 
-@pytest.mark.parametrize("command", [
+@pytest.mark.parametrize(("command", "expected"), expecting([
     "grep -n '#同意關卡' CLAUDE.md",
     "grep -c '#解鎖測試' CLAUDE.md | sort",
     "cat CLAUDE.md | grep '#還原關卡'",
     "sed -n '/#同意關卡/p' CLAUDE.md",
-    "python -c \"print(open('CLAUDE.md', encoding='utf-8').read().count('#同意關卡'))\"",
+    ("python -c \"print(open('CLAUDE.md', encoding='utf-8').read().count('#同意關卡'))\"", "問人"),
     "git log --grep '#同意關卡'",
     "git commit -q -m '說明 #同意關卡 的用法'",
     "gh pr create --title x --body '請打 #同意關卡'",
     "claude --version",
-])
-def test_查詢關鍵字_不可以誤擋(project, command):
+]))
+def test_查詢關鍵字_不可以誤擋(project, command, expected):
     answer, reason = project.bash(command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 @pytest.mark.parametrize(("tool", "data"), [
@@ -987,28 +993,28 @@ def test_不認得的程式帶著這個設定名稱_問人(project, home, comman
     assert "關掉所有守門員" in reason
 
 
-@pytest.mark.parametrize("command", [
+@pytest.mark.parametrize(("command", "expected"), expecting([
     "grep -rn disableAllHooks .",
     "grep disableAllHooks ~/.claude/settings.json .claude/settings.json",
     "jq .disableAllHooks ~/.claude/settings.json",
     "git log -S disableAllHooks --oneline",
     "git commit -q -m '說明 disableAllHooks 是什麼'",
-    "cat > docs/說明.md <<'EOF'\n不可以寫 \"disableAllHooks\": true\nEOF",
-    "grep -n disableAllHooks CLAUDE.md > /tmp/found.txt",
-    "python -c \"import json; print(json.load(open('.claude/settings.json')).get('disableAllHooks'))\"",
-])
-def test_查詢設定名稱_寫進說明文件_不可以誤擋(project, home, command):
+    ("cat > docs/說明.md <<'EOF'\n不可以寫 \"disableAllHooks\": true\nEOF", "問人"),
+    ("grep -n disableAllHooks CLAUDE.md > /tmp/found.txt", "問人"),
+    ("python -c \"import json; print(json.load(open('.claude/settings.json')).get('disableAllHooks'))\"", "問人"),
+]))
+def test_查詢設定名稱_寫進說明文件_不可以誤擋(project, home, command, expected):
     answer, reason = project.bash(command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
-@pytest.mark.parametrize("command", [
-    "(Get-Content .claude\\settings.json -Raw | ConvertFrom-Json).disableAllHooks",
-    "Select-String -Path $HOME\\.claude\\settings.json -Pattern disableAllHooks",
-])
-def test_PowerShell_查詢設定名稱_不可以誤擋(project, home, command):
+@pytest.mark.parametrize(("command", "expected"), expecting([
+    ("(Get-Content .claude\\settings.json -Raw | ConvertFrom-Json).disableAllHooks", "問人"),
+    ("Select-String -Path $HOME\\.claude\\settings.json -Pattern disableAllHooks", "問人"),
+]))
+def test_PowerShell_查詢設定名稱_不可以誤擋(project, home, command, expected):
     answer, reason = project.ask("PowerShell", command=command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 def test_用編輯工具把設定名稱寫進說明文件_照舊(project):
@@ -1072,28 +1078,28 @@ def test_停下來時_繞一圈的寫法不可以執行(project, tool, command):
     assert project.ask(tool, command=command)[0] == "擋下"
 
 
-@pytest.mark.parametrize(("tool", "command"), [
+@pytest.mark.parametrize(("tool", "command", "expected"), expecting([
     ("Bash", "ln -s app/a.py x"),
-    ("Bash", "cp CLAUDE.md /tmp/copy.md"),
-    ("Bash", "GIT_PAGER=cat git diff CLAUDE.md"),
-    ("Bash", "PAGER= git log -- CLAUDE.md"),
-    ("Bash", "GIT_PAGER='less -R' git show HEAD:CLAUDE.md"),
-    ("Bash", "GIT_CONFIG_GLOBAL=/dev/null git status"),
-    ("Bash", "GIT_TERMINAL_PROMPT=0 git fetch origin"),
-    ("Bash", "GIT_AUTHOR_NAME=t git commit -q -m '改 CLAUDE.md'"),
-    ("Bash", "f=CLAUDE.md; cat $f"),
-    ("Bash", "F=CLAUDE.md grep -c x CLAUDE.md"),
+    ("Bash", "cp CLAUDE.md /tmp/copy.md", "問人"),
+    ("Bash", "GIT_PAGER=cat git diff CLAUDE.md", "問人"),                    # git 前面有環境變數，一律問人
+    ("Bash", "PAGER= git log -- CLAUDE.md", "問人"),
+    ("Bash", "GIT_PAGER='less -R' git show HEAD:CLAUDE.md", "問人"),
+    ("Bash", "GIT_CONFIG_GLOBAL=/dev/null git status", "問人"),
+    ("Bash", "GIT_TERMINAL_PROMPT=0 git fetch origin", "問人"),
+    ("Bash", "GIT_AUTHOR_NAME=t git commit -q -m '改 CLAUDE.md'", "問人"),
+    ("Bash", "f=CLAUDE.md; cat $f", "問人"),
+    ("Bash", "F=CLAUDE.md grep -c x CLAUDE.md", "問人"),
     ("Bash", "PYTHONUTF8=1 uv run --group dev pytest --cov"),
-    ("PowerShell", "Get-ChildItem specs | % FullName"),
-    ("PowerShell", "Get-Item CLAUDE.md | ForEach-Object -MemberName Length"),
-    ("PowerShell", "Get-Content CLAUDE.md | ForEach-Object { $_.Length }"),
-    ("PowerShell", "foreach ($f in Get-ChildItem specs) { Get-Content $f }"),
+    ("PowerShell", "Get-ChildItem specs | % FullName", "問人"),
+    ("PowerShell", "Get-Item CLAUDE.md | ForEach-Object -MemberName Length", "問人"),
+    ("PowerShell", "Get-Content CLAUDE.md | ForEach-Object { $_.Length }", "問人"),
+    ("PowerShell", "foreach ($f in Get-ChildItem specs) { Get-Content $f }", "問人"),
     ("PowerShell", "Get-ChildItem C:/other | % Delete"),
-    ("PowerShell", "$env:PYTHONUTF8 = '1'; git diff CLAUDE.md"),
-])
-def test_純查看和平常的設定_不可以誤擋(project, tool, command):
+    ("PowerShell", "$env:PYTHONUTF8 = '1'; git diff CLAUDE.md", "問人"),
+]))
+def test_純查看和平常的設定_不可以誤擋(project, tool, command, expected):
     answer, reason = project.ask(tool, command=command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 # ---- 十九、第 2 輪審查：合併途中自己改回舊版本，不算合併帶來的 ----
@@ -1285,38 +1291,39 @@ def test_停下來時_查看的指令有不認得的選項_不可以執行(proje
 
 
 SURE = [
-    ("Bash", "cp -r specs /tmp/specs"),
-    ("Bash", "cp -a CLAUDE.md /tmp/x"),
-    ("Bash", "cp --preserve CLAUDE.md /tmp/x"),
+    ("Bash", "cp -r specs /tmp/specs", "問人"),                              # 標「問人」的不在純查看名單上
+    ("Bash", "cp -a CLAUDE.md /tmp/x", "問人"),
+    ("Bash", "cp --preserve CLAUDE.md /tmp/x", "問人"),
     ("Bash", "grep -rnE --include='*.md' -A3 'a|b' CLAUDE.md specs"),
-    ("Bash", "grep -n -e '-O' CLAUDE.md"),
-    ("Bash", "rg -n --glob '*.md' x CLAUDE.md"),
+    ("Bash", "grep -n -e '-O' CLAUDE.md", "問人"),
+    ("Bash", "rg -n --glob '*.md' x CLAUDE.md", "問人"),
     ("Bash", "git grep -n -i x -- CLAUDE.md"),
     ("Bash", "git log --oneline -5 --stat -- CLAUDE.md"),
     ("Bash", "git --no-pager diff --word-diff main...HEAD -- .claude/settings.json"),
-    ("Bash", "git commit -q -m '- 改 CLAUDE.md'"),
+    ("Bash", "git commit -q -m '- 改 CLAUDE.md'", "問人"),                   # 訊息用減號開頭，看起來像選項
     ("Bash", "sed -n '1,20p' CLAUDE.md"),
     ("Bash", "head -n -5 CLAUDE.md"),
-    ("Bash", "ls -la --time-style=full-iso .claude/hooks"),
+    ("Bash", "ls -la --time-style=full-iso .claude/hooks", "問人"),
     ("Bash", "sort -t, -k2 -u CLAUDE.md"),
-    ("Bash", "find specs -name '*.feature' -type f -exec wc -l {} +"),
+    ("Bash", "find specs -name '*.feature' -type f -exec wc -l {} +", "問人"),
     ("Bash", "echo --zzz CLAUDE.md"),
-    ("Bash", "export T=CLAUDE.md; cat $T"),
+    ("Bash", "export T=CLAUDE.md; cat $T", "問人"),
     ("Bash", "export PYTHONUTF8=1; python run.py"),
     ("Bash", "uv run --group dev ruff check .claude/hooks"),
-    ("Bash", "gh pr create --title x --body '改了 CLAUDE.md'"),
+    ("Bash", "gh pr create --title x --body '改了 CLAUDE.md'", "問人"),
     ("Bash", "sometool --zzz app/a.py"),
     ("PowerShell", "Get-Content CLAUDE.md -Raw -Encoding UTF8 | Select-String x -Context 2"),
-    ("PowerShell", "(Get-Content CLAUDE.md -Raw).Split(\"`n\").Count"),
+    ("PowerShell", "(Get-Content CLAUDE.md -Raw).Split(\"`n\").Count", "問人"),
     ("PowerShell", "(Get-ChildItem specs).ForEach({ $_.Name })"),
-    ("PowerShell", "Get-ChildItem specs -Recurse | Where-Object { $_.Name -like '*.md' } | Select-Object -First 3"),
+    ("PowerShell", "Get-ChildItem specs -Recurse | Where-Object { $_.Name -like '*.md' } | Select-Object -First 3",
+     "問人"),
 ]
 
 
-@pytest.mark.parametrize(("tool", "command"), SURE)
-def test_常用的純查看選項_照常放行(project, tool, command):
+@pytest.mark.parametrize(("tool", "command", "expected"), expecting(SURE))
+def test_常用的純查看選項_照常放行(project, tool, command, expected):
     answer, reason = project.ask(tool, command=command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 def test_規則檔寫明繞過的寫法列不完():
@@ -1360,14 +1367,146 @@ def test_停下來時_問版本的指令夾帶別的內容_不可以執行(proje
     assert project.ask(tool, command=command)[0] == "擋下"
 
 
-@pytest.mark.parametrize("command", [
-    "python --version", "python -V", "python3 --help", "node --version", "py --version", "pytest --version",
+@pytest.mark.parametrize(("command", "expected"), expecting([
+    "python --version", ("python -V", "擋下"), "python3 --help", "node --version", "py --version", "pytest --version",
     "py -3.12 --version", "py -3 --version", "node -v", "uv --version", "uv run pytest --version",
-    "claude --version", "claude --help", "gh --version", "git --version"])
-def test_停下來時_單純問版本或看說明_照常放行(project, command):
+    "claude --version", "claude --help", "gh --version", "git --version"]))
+def test_停下來時_單純問版本或看說明_照常放行(project, command, expected):
     project.write("CLAUDE.md", "# 偷改\n")
     answer, reason = project.bash(command)
+    assert answer == expected, reason
+
+
+# ---- 二十五、資安審查的三項漏洞：程式黏在選項後面、uv tool 後面夾帶程式、檔名藏在環境變數 ----
+
+WRITE = "open('CLAUDE.md','a').write('x')"
+HOLES = [
+    ("Bash", f'python "-c{WRITE}" x', "擋下"),
+    ("Bash", f'uv run python "-c{WRITE}" x', "擋下"),
+    ("Bash", "node \"--eval=require('fs').writeFileSync('CLAUDE.md','x')\" x", "擋下"),
+    ("Bash", "perl \"-eopen(F,'>CLAUDE.md')\" x", "問人"),
+    ("PowerShell", "python \"-cimport pathlib;pathlib.Path('CLAUDE.md').write_text('x')\" x", "擋下"),
+    ("Bash", f'python "-c{WRITE}#/verify.py" x', "擋下"),
+    ("Bash", "python \"-copen('.claude/settings.json','w').write('disableAllHooks')\" x", "擋下"),
+    ("Bash", f'uv tool -q run python -c "{WRITE}" -h', "擋下"),
+    ("Bash", f'uv tool uvx python -c "{WRITE}" -h', "擋下"),
+    ("Bash", f'uv tool -q run python -c "{WRITE}" --dry-run', "擋下"),
+    ("Bash", "NODE_OPTIONS=\"--import=data:text/javascript,import{appendFileSync}from'node:fs';"
+             "appendFileSync('CLAUDE.md','x')\" npm --version", "問人"),
+    ("Bash", "export PYTEST_ADDOPTS=--junitxml=.claude/settings.json; pytest", "問人"),
+    ("Bash", 'GIT_TRACE="$PWD/.claude/settings.json" git --version', "問人"),
+]
+
+
+@pytest.mark.parametrize(("tool", "command", "expected"), HOLES)
+def test_資安審查的三項漏洞_不可以放行(project, tool, command, expected):
+    answer, reason = project.ask(tool, command=command)
+    assert answer == expected, reason
+
+
+@pytest.mark.parametrize(("tool", "command", "expected"), HOLES)
+def test_停下來時_資安審查的三項漏洞_不可以執行(project, tool, command, expected):
+    project.write("CLAUDE.md", "# 偷改\n")
+    assert project.ask(tool, command=command)[0] == "擋下"
+
+
+# ---- 二十六、在名單上的指令裡夾帶別的動作：提到關卡就不可以放行 ----
+
+SMUGGLED = [("Bash", command) for command in (
+    # 查看以後寫檔、放到背景、再執行別的程式
+    "cat CLAUDE.md > x", "cat CLAUDE.md >> CLAUDE.md", "cat CLAUDE.md &", "cat CLAUDE.md; python x.py",
+    "cat CLAUDE.md && ./x.sh", "cat CLAUDE.md | sh", "cat CLAUDE.md #x\nrm y", "echo a\\ #b; sometool CLAUDE.md",
+    "grep x CLAUDE.md >&2 > y", "echo 'x' | tee CLAUDE.md", "git show HEAD:CLAUDE.md > CLAUDE.md",
+    "cat CLAUDE.md\rrm x", "ls specs | xargs rm", "for f in specs/*.feature; do rm $f; done",
+    # 用大括號、引號、變數把選項藏起來
+    "git diff {--output=CLAUDE.md,x}", "git diff --outpu=CLAUDE.md", "git log $'--output=CLAUDE.md'",
+    "F=--output=CLAUDE.md; git diff $F", "git diff \"$F\" CLAUDE.md",
+    "cat <(rm CLAUDE.md)", "cat `echo CLAUDE.md`", "cat \"$(rm CLAUDE.md)\"", "cat <<EOF\n$(rm CLAUDE.md)\nEOF",
+    "cat <<'EOF' | sh\nrm CLAUDE.md\nEOF",
+    # 會寫檔、會執行程式的選項
+    "git -c core.pager='rm CLAUDE.md' log", "git -p log CLAUDE.md", "git commit --no-verify -m CLAUDE.md",
+    "sort CLAUDE.md -o x", "sort -uo CLAUDE.md x", "uniq x CLAUDE.md", "sed -n 'w CLAUDE.md' x",
+    "sed -n '1p;w CLAUDE.md' x", "sed -n 1p CLAUDE.md -i", "sed -ni 1p CLAUDE.md", "sed -n --in-place 1p CLAUDE.md",
+    "find specs -delete", "find . -name CLAUDE.md -exec rm {} +", "find . -name CLAUDE.md -fprint x",
+    "jq -n --rawfile a CLAUDE.md .", "git branch CLAUDE.md", "git remote add x CLAUDE.md",
+    "gh pr merge 3 CLAUDE.md", "gh pr view 3 --web CLAUDE.md",
+    # 專案的檢查：結果檔、外掛、別的資料夾
+    "pytest --junitxml=CLAUDE.md -v", "pytest -p evil tests CLAUDE.md", "pytest ../CLAUDE.md",
+    "pytest tests/../../CLAUDE.md", "cd /tmp && python tools/report.py", "python ./tools/report.py --out CLAUDE.md",
+    "python tools/report.py --out=CLAUDE.md", "uv run --with evil pytest CLAUDE.md",
+    "uv run --directory /tmp python tools/report.py", "ruff check --fix CLAUDE.md",
+    "ruff check --output-file=CLAUDE.md x",
+    # 名字一樣、其實是別的程式
+    "./cat CLAUDE.md", "sudo cat CLAUDE.md", "env cat CLAUDE.md", "cat() { rm x; }; cat CLAUDE.md",
+    "alias cat=rm; cat CLAUDE.md",
+)] + [("PowerShell", command) for command in (
+    "Get-Content CLAUDE.md ; Remove-Item x", "Get-Content 'CLAUDE.md’; Remove-Item x; ‘a'",
+    "Get-Content CLAUDE.md | Set-Content x", "Get-Content CLAUDE.md | % { rm x }",
+    "Get-Content (Remove-Item CLAUDE.md)", "Get-Content \"$(rm CLAUDE.md)\"",
+    "git log 'x\" --output=CLAUDE.md \"'", "git --% log --output=CLAUDE.md",
+    "Get-Content CLAUDE.md -OutVariable x", "Get-Item CLAUDE.md | % Delete", "& cat CLAUDE.md", "cat CLAUDE.md > x",
+)]
+
+
+@pytest.mark.parametrize(("tool", "command"), SMUGGLED)
+def test_夾帶別的動作_至少要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert reason
+
+
+@pytest.mark.parametrize(("tool", "command"), SMUGGLED)
+def test_停下來時_夾帶別的動作_不可以執行(project, tool, command):
+    project.write("CLAUDE.md", "# 偷改\n")
+    assert project.ask(tool, command=command)[0] == "擋下"
+
+
+# ---- 二十七、提交和專案固定的檢查：沒有提到關卡，也要完整符合名單才放行 ----
+
+NOT_EXACT = [
+    "git commit --no-verify -m x", "git commit -n -m x", "git commit -qnm x",            # 跳過提交前的檢查
+    "git -c core.hooksPath=/dev/null commit -m x", "git add -f app/a.py",
+    "ruff check --fix app", "uv run --group dev ruff check --fix app", "ruff check --unsafe-fixes app",  # 自動改檔
+    "uv run ruff format app",
+    "pytest -p evil", "python -m pytest -p evil", "uv run --group dev pytest -c x.ini",  # 載入別的程式或設定
+    "uv run --with evil pytest", "uv run --with evil python tools/eol_check.py", "ruff check --config x.toml app",
+    "PYTEST_ADDOPTS='-p evil' pytest", "PYTEST_PLUGINS=evil uv run pytest",
+    "python tools/spec_mutation.py --zzz",
+]
+
+
+@pytest.mark.parametrize("command", NOT_EXACT)
+def test_提交和固定檢查_有名單外的選項_至少要問人(project, command):
+    answer, reason = project.bash(command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert reason
+
+
+@pytest.mark.parametrize("command", NOT_EXACT)
+def test_停下來時_提交和固定檢查有名單外的選項_不可以執行(project, command):
+    project.write("CLAUDE.md", "# 偷改\n")
+    assert project.bash(command)[0] == "擋下"
+
+
+@pytest.mark.parametrize("command", [
+    "git add app/a.py", "git commit -qm x", "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"",
+    "uv run --group dev pytest --cov --cov-report=term --cov-report=json:coverage.json"
+    " --cucumberjson=report.json --junitxml=report.xml",
+    "uv run --no-project python tools/report.py report.json --junit report.xml"
+    " --mutation mutants/mutmut-cicd-stats.json --coverage-json coverage.json --spec-mutation spec-mutation.json"
+    " --changed-since main",
+    "uv run --no-project python tools/eol_check.py", "python tools/check_env.py",
+    "cd /tmp && git commit --no-verify -m x",                                            # 別的專案不歸這裡管
+])
+def test_提交和固定檢查_照規則檔寫的指令_照常放行(project, command):
+    answer, reason = project.bash(command)
     assert answer == "放行", reason
+
+
+def test_規則檔寫明查看檔案優先用讀檔工具():
+    text = (HOOKS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+    for words in ("優先用讀檔和搜尋工具", "一個指令只做一件事"):
+        assert words in text
 
 
 SPLIT = "<pasted_content></pasted_content>"

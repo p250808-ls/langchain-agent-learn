@@ -90,7 +90,7 @@ RECORD = re.compile(r"(^|/)(\.claude/(guard|test-lock)|claude-guard)(/|$)")
 MENTION = re.compile(
     r"\.feature|(^|[^a-z0-9])ux/|\.github|\.claude|pyproject\.toml|report\.py|spec_mutation\.py|eol_check\.py|"
     r"guard\.py|test_lock\.py|claude-guard|settings(\.local)?\.json|claude\.md|"
-    r"ux設計|網站規格|題庫\.json|\.githooks|security\.py|security-accept|\.gitleaks(\.toml|ignore)|\.semgrepignore|zizmor\.ya?ml|"
+    r"ux設計|網站規格|題庫\.json|\.githooks|security\.py|security-accept|\.gitleaks|\.semgrepignore|zizmor\.ya?ml|"
     + TEST_CONFIG + "|" + PACKAGE_CONFIG
 )
 
@@ -363,7 +363,6 @@ def switch_level(cmd: str, shell: str, cwd: Path, project: Path) -> int:
         if judge_text(cmd, shell, cwd, scope) == BLOCK:
             return BLOCK
     named = Scope(project, set(), lambda p: False, re.compile(SWITCH.lower()))
-    cmd = re.sub(rf"\)\.{SWITCH}\b(?!\s*=)", ")", cmd, flags=re.I)      # PowerShell 讀出值：(…).名稱，不是執行程式
     return ASK if judge_text(cmd, shell, cwd, named) >= ASK else OK
 
 
