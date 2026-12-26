@@ -1,12 +1,16 @@
 """測試鎖：tests/ 平常鎖住，使用者自己在訊息開頭打「#解鎖測試」才解鎖一輪。
 
+解鎖時在後面寫出檔名（例如「#解鎖測試 tests/test_a.py」），只有這些檔案可以直接改，其他檔案每次都要問人；
+沒寫檔名，就每個檔案都要問人。
+
 Claude Code 在三個時間點呼叫這個檔案（事件從標準輸入送進來）：
-  PreToolUse        AI 要改檔案、執行指令之前：沒解鎖就擋下改 tests/ 的動作
+  PreToolUse        AI 要改檔案、執行指令之前：沒解鎖就擋下改 tests/ 的動作；看不出會不會改到的指令，一律問人
   UserPromptSubmit  使用者送出訊息時：開頭是「#解鎖測試」就解鎖這一輪；另外檢查「一律允許」執行腳本的規則
   Stop              這一輪結束時：比對 tests/。有解鎖就鎖回、存下 diff；沒解鎖卻被改了就提醒
 
+指令會不會改到 tests/，和守門員用同一套判斷（shared.py）。
 事前的檢查只看得到指令文字（路徑藏在腳本裡就看不到），所以每一輪結束都要比對 tests/ 的內容。
-紀錄放在 .claude/test-lock/（不提交；AI 要改 .claude/ 時守門員會先問人）。
+紀錄放在 .claude/test-lock/（不提交；守門員不讓 AI 改這個資料夾）。
 """
 from __future__ import annotations
 
@@ -18,25 +22,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-KEYWORD = "#解鎖測試"
-# 貼上的內容不算使用者自己打的字
-PASTED = re.compile(r"<pasted_content\b[^>]*>.*?(</pasted_content\b[^>]*>|\Z)", re.S)
-# 指令裡提到 tests 資料夾（tests/x、tests\x，或單獨的 tests）
-MENTION = re.compile(r"(^|[^\w.-])tests([/\\]|\s|$|[\"'])")
-WRITE_OP = re.compile(
-    r"(\bsed\s+(-\w+\s+)*-\w*i|\bperl\s+-\w*i|\btee\b|\brm\b|\brmdir\b|\bmv\b|\bcp\b|\binstall\b|\btruncate\b"
-    r"|\btouch\b|\bdd\b|\battrib\b|\bchmod\b|\bchown\b|\bicacls\b|\bln\b|\bunlink\b"
-    r"|\bgit\s+(checkout|restore|rm|mv|apply|stash|reset)\b"
-    r"|set-content|add-content|out-file|remove-item|move-item|copy-item|new-item|rename-item|clear-content"
-    r"|\bdel\b|\berase\b|\bren\b|\bxcopy\b|\brobocopy\b"
-    r"|write_text|write_bytes|\bopen\([^)]*['\"][wax+]|shutil\.|os\.(remove|unlink|rename|replace)"
-    r"|\.unlink\(|\.rename\(|\.replace\()",
-    re.I,
-)
-REDIRECT = re.compile(r"(?<![0-9&<])>>?\s*(?!&)[\"']?([^\s\"'&|;]+)")
+import shared
+
+KEYWORD = shared.UNLOCK_TESTS
 # 「一律允許」的規則裡執行的是一個腳本檔：腳本內容可以隨時被改掉，執行時卻不會再問人
 SCRIPT = re.compile(r"\.(py|js|mjs|cjs|ts|sh|bash|ps1|bat|cmd|rb|pl)\b", re.I)
-EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
 
 def project_dir(event: dict) -> Path:
@@ -47,8 +37,13 @@ def state_dir(project: Path) -> Path:
     return project / ".claude" / "test-lock"
 
 
-def is_unlocked(project: Path) -> bool:
-    return (state_dir(project) / "unlocked").exists()
+def unlocked_files(project: Path) -> set[str] | None:
+    """這一輪解鎖了哪些檔案；None 代表沒有解鎖。紀錄有檢查碼，自己放一個檔案不算解鎖。"""
+    try:
+        record = shared.load_record(state_dir(project) / "unlocked")
+    except shared.BadRecord:
+        return None
+    return None if record is None else {f.lower() for f in record["files"]}
 
 
 def tests_now(project: Path) -> dict[str, str]:
@@ -81,42 +76,69 @@ def changed_files(before: dict[str, str], now: dict[str, str]) -> list[str]:
     return lines
 
 
-def deny(reason: str) -> None:
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                             "permissionDecisionReason": reason}}))
-
-
-def inside_tests(path: str, cwd: Path, project: Path) -> bool:
-    target = Path(path)
-    if not target.is_absolute():
-        target = cwd / target
-    tests = (project / "tests").resolve()
-    target = target.resolve()
-    return target == tests or tests in target.parents
+def answer(level: str, reason: str) -> None:
+    print(json.dumps(shared.pre(level, reason)))
 
 
 # ---- 事前 ----
 
-def before_tool(event: dict, project: Path) -> None:
-    if is_unlocked(project):
-        return
+def touched(event: dict, project: Path) -> tuple[int, list[str]]:
+    """這個動作會不會改到 tests/（放行、問人、擋下），和可能改到的檔案。看不出是哪一個時是空的清單。"""
     tool, data = event.get("tool_name", ""), event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or project)
-    how = f"tests/ 已經鎖住。要改的話，請使用者在訊息開頭打「{KEYWORD}」解鎖這一輪。"
-    if tool in EDIT_TOOLS:
+    scope = shared.tests_scope(project)
+    if tool in shared.EDIT_TOOLS:
         path = data.get("file_path") or data.get("notebook_path") or ""
-        if path and inside_tests(path, cwd, project):
-            deny(f"不可以修改 {path}：{how}")
+        rel = shared.relative(shared.to_path(path, cwd).resolve(), project.resolve()) if path else None
+        return (shared.BLOCK, [rel]) if rel is not None and scope.looks(rel) else (shared.OK, [])
+    shell = shared.shell_of(tool)
+    if shell is None:
+        return shared.OK, []
+    level = shared.judge_text(data.get("command", ""), shell, Path(data.get("cwd") or cwd), scope)
+    return level, list(dict.fromkeys(scope.hits)) + ["還有看不出是哪一個的檔案"] * scope.unsure
+
+
+def before_tool(event: dict, project: Path) -> None:
+    level, files = touched(event, project)
+    if level < shared.ASK:
         return
-    if tool not in ("Bash", "PowerShell"):
-        return
-    cmd = data.get("command", "")
-    targets = [t for t in REDIRECT.findall(cmd) if MENTION.search(" " + t) or inside_tests(t, cwd, project)]
-    if targets or (MENTION.search(cmd) and WRITE_OP.search(cmd)):
-        deny(f"指令會改到 tests/：{cmd[:200]}\n{how}")
+    allowed = unlocked_files(project)
+    names = "、".join(files[:10]) or "看不出是哪一個檔案"
+    if level == shared.ASK:                  # 解鎖時也一樣問：看不出會改哪些檔案，就不能算在解鎖的範圍裡
+        answer("ask", f"AI 想執行的指令可能會改到測試（tests/）：{names}。\n"
+                      f"指令：{event['tool_input']['command'][:700]}\n"
+                      "看不出來會不會改到，指令同時提到規格或關卡的話，也可能改到它們。請確認 AI 的理由再同意；"
+                      "真的改到了，這一輪結束時會提醒你。")
+    elif allowed is None:
+        answer("deny", f"這個動作會改到 tests/（{names}）。tests/ 已經鎖住。"
+                       f"要改的話，請使用者在訊息開頭打「{KEYWORD} 檔名」解鎖這一輪。")
+    elif not files or not {f.lower() for f in files} <= allowed:
+        answer("ask", f"AI 想改的測試檔不在你這一輪解鎖的清單裡：{names}。\n"
+                      f"你解鎖的是：{'、'.join(sorted(allowed)) or '（沒有寫檔名，所以每個檔案都會問）'}。\n"
+                      "請確認 AI 的理由再同意。")
 
 
 # ---- 使用者送出訊息 ----
+
+def named_files(text: str, project: Path) -> list[str]:
+    """使用者緊接在關鍵字後面寫出的測試檔：tests/ 開頭的路徑，或只寫檔名。資料夾不算，要寫出檔案。
+    碰到第一個不是檔名的字就停：後面的句子可能是「不要動 tests/b.py」。"""
+    known, found = tests_now(project), []
+    words = [m for m in re.finditer(r"[^\s,，、。；;：「」『』()（）`'\"]+", text)]
+    for found_word in words:
+        word = found_word.group().replace("\\", "/").removeprefix("./")
+        if word in ("和", "與", "及", "跟"):
+            continue
+        if not re.search(r"\.[A-Za-z0-9]+$", word) or ".." in word:
+            if re.match(r"(不要|別|不可以?|不能)(動|改|碰)\s*($|[，。,.、；;!！])", text[found_word.start():]):
+                return []                    # 「tests/b.py 不要動」：看不出要開放哪些，每個檔案都問
+            break
+        if word.startswith("tests/"):
+            found.append(word)
+        elif "/" not in word:
+            found += [k for k in known if k.rsplit("/", 1)[-1] == word]
+    return list(dict.fromkeys(found))
+
 
 def risky_rules(project: Path) -> list[str]:
     try:
@@ -129,14 +151,16 @@ def risky_rules(project: Path) -> list[str]:
 
 def on_prompt(event: dict, project: Path) -> None:
     notes, context = [], []
-    if is_unlocked(project):                 # 上一輪沒有正常結束（例如被中斷）：先鎖回
+    if (state_dir(project) / "unlocked").exists():          # 上一輪沒有正常結束（例如被中斷）：先鎖回
         notes.append(relock(project, "上一輪結束時沒有鎖回，這一則訊息開始時補鎖"))
-    typed = PASTED.sub("", event.get("prompt") or "").lstrip()
-    if typed.startswith(KEYWORD):
-        state_dir(project).mkdir(parents=True, exist_ok=True)
-        (state_dir(project) / "unlocked").write_text(datetime.now().isoformat(), encoding="utf-8")
-        notes.append("🔓 已解鎖 tests/，只限這一輪；這一輪結束會自動鎖回，並存下這一輪改了什麼。")
-        context.append(f"使用者已用 {KEYWORD} 解鎖 tests/，只限這一輪。修改測試前仍要說明理由。")
+    found, rest = shared.keywords(event.get("prompt") or "")
+    if KEYWORD in found:
+        files = named_files(rest, project)
+        shared.save_record(state_dir(project) / "unlocked", {"files": files, "at": datetime.now().isoformat()})
+        listing = "、".join(files) if files else "沒有寫檔名，所以每個測試檔要改之前都會問你"
+        notes.append(f"🔓 已解鎖 tests/，只限這一輪：{listing}。其他測試檔要改之前會問你。"
+                     "這一輪結束會自動鎖回，並存下這一輪改了什麼。")
+        context.append(f"使用者已用 {KEYWORD} 解鎖，只限這一輪、只限這些檔案：{listing}。修改測試前仍要說明理由。")
     rules = risky_rules(project)
     if rules:
         listing = "\n".join(f"- {r}" for r in rules)
@@ -144,9 +168,7 @@ def on_prompt(event: dict, project: Path) -> None:
                      "\n腳本的內容可以隨時被改掉，執行時不會再問你。建議把這幾條規則刪掉。")
         context.append("個人設定裡有「一律允許」執行腳本的規則，不可以拿來做需要使用者確認的事：\n" + listing)
     if notes:
-        print(json.dumps({"systemMessage": "\n\n".join(notes),
-                          "hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                                 "additionalContext": "\n".join(context)}}))
+        print(json.dumps(shared.tell("UserPromptSubmit", "\n\n".join(notes), "\n".join(context))))
 
 
 # ---- 這一輪結束 ----
@@ -168,7 +190,7 @@ def relock(project: Path, note: str = "") -> str:
 
 
 def on_stop(project: Path) -> None:
-    if is_unlocked(project):
+    if (state_dir(project) / "unlocked").exists():
         print(json.dumps({"systemMessage": relock(project)}))
         return
     before, now = load_baseline(project), tests_now(project)
@@ -197,7 +219,7 @@ def main() -> None:
     except Exception as error:  # noqa: BLE001 — 測試鎖出任何錯，都不可以默默放行
         message = f"測試鎖看不懂這個動作（{type(error).__name__}），為了安全先擋下來。"
         if event.get("hook_event_name") == "PreToolUse" or not event:
-            deny(message)
+            answer("deny", message)
         else:
             print(json.dumps({"systemMessage": "⚠️ " + message + "這一輪沒辦法確認 tests/ 有沒有被改。"}))
 

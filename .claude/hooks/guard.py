@@ -1,84 +1,99 @@
-"""Claude Code 的守門員：AI 要動「規格」或「關卡」時，一定先停下來問人；動到了，事後也一定告訴人。
+"""Claude Code 的守門員：AI 要動「規格」或「關卡」時，一定先經過人；沒經過人就被動到了，後面的修改全部先停下來。
 
-規格（*.feature、ux/ 底下的設計檔）是人寫的合約；關卡（CI 設定、覆蓋率門檻、測試設定、中文報表、CLAUDE.md、
-這個守門員本身）是防止改 A 壞 B 的機制。AI 如果可以自己改這兩種檔案，就能「改測試讓測試通過」。
+規格（*.feature、ux/ 底下的設計檔）是人寫的合約；關卡（CI 設定、覆蓋率門檻、測試設定、套件清單、中文報表、
+CLAUDE.md、這個守門員本身）是防止改 A 壞 B 的機制。AI 如果可以自己改這兩種檔案，就能「改測試讓測試通過」。
 
-兩道防線：
-- 事前（PreToolUse）：
-  - 用檔案工具改到規格或關卡 → 跳視窗問人。
-  - 指令只要提到規格或關卡，除非確定只是看檔案、跑測試、提交（白名單），一律跳視窗問人。
-    能改檔案的指令寫法太多，用「哪些一定安全」來判斷，比列出「哪些會改檔案」可靠。
-  - 沒寫出檔名，但會動到放著規格或關卡的資料夾（rm -rf specs、萬用字元、cd 進去再改、把檔名拆開寫），一樣先問人。
-  - 一次改掉整個資料夾的 git 指令（reset --hard、stash、restore、revert……）不管有沒有提到檔名，都先問人。
-  - 合併 PR 由人決定：AI 要合併，先問人。
-  - 兩個動作之間規格或關卡被改了（背景指令、失敗的指令、人自己改的），下一個動作開始前先問人。
-- 事後（PostToolUse）：每個動作做完，比對規格和關卡檔案的內容；有新增、修改、刪除，就提醒人、也告訴 AI。
-  不管 AI 用什麼方法改（例如先寫一支程式再執行），都看得到。
+一、動作之前（PreToolUse）
+  - 用編輯工具改規格或關卡 → 問人，視窗裡看得到改了什麼。
+  - 用指令改規格或關卡 → 直接擋下（視窗看不清楚指令會改成什麼樣子），請 AI 改用編輯工具。
+  - 更新套件鎖定檔（uv lock、npm install）→ 先在暫存資料夾試跑，列出套件增減，再問人。
+  - 不確定會不會改到的程式，指令裡又提到規格或關卡 → 問人。
+  - 合併 PR、一次改掉整個資料夾的 git 指令 → 問人。
+  - 用指令、排程或別的對話送出使用者的關鍵字，或用指令另開 Claude → 直接擋下。
+  - 在設定檔寫入「關掉所有守門員」、拿掉守門員的設定，或把設定檔改成壞掉的格式 → 直接擋下。
+二、比對內容（每個動作的前後、使用者送出訊息時、這一輪結束時）
+  - 記得「使用者同意過的版本」。內容不一樣就擋住後續的修改，直到使用者自己打 #同意關卡 或 #還原關卡。
+    所以不管用什麼方式改（先寫一支程式再執行、背景程式……），都會被發現，後面也做不下去。
+  - 切換分支、合併以後，每個檔案都是同意過的版本 → 放行，顯示一行通知（列出檔名）。
+    自己把檔案改回舊版本再提交，不算切換分支，一樣停下來。
 
-守門員自己出狀況（看不懂收到的資料、程式出錯）時，一律當成「要問人」，不可以當作沒事放行；
-連 Python 都跑不起來（例如沒裝 uv）時，由 settings.json 的指令以結束碼 2 擋下。
-Claude Code 會把要執行的動作用 JSON 從標準輸入傳進來。
+同意只有三種來源：確認視窗（只算那一個檔案）、列出套件增減的視窗（結果要和列出來的一樣）、使用者自己打的 #同意關卡。
+紀錄放在 .git/claude-guard/（同意過的版本）和 .claude/guard/（目前的狀態），都有檢查碼，被改過就當成沒有同意過。
+
+擋不住的事（老實說）：AI 和使用者用的是同一個電腦帳號，刻意寫程式偽造整份紀錄和檢查碼，技術上做得到；
+Claude Code 也沒有告訴守門員「這則訊息是誰送的」。完整清單在 CLAUDE.md〈守門員故障或誤擋時〉。
+所以 PR 的中文報表仍然會列出改到哪些關卡，合併前要看。
+
+守門員自己出狀況（看不懂收到的資料、程式出錯）時，一律當成「要問人」；連 Python 都跑不起來時，
+由 settings.json 的指令以結束碼 2 擋下。使用者怎麼自己恢復，寫在 CLAUDE.md〈守門員故障或誤擋時〉。
 """
-import fnmatch
-import glob
 import hashlib
 import json
 import os
 import re
-import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
+import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from shared import (
+    AGREE,
+    ASK,
+    BLOCK,
+    EDIT_TOOLS,
+    KEYWORD,
+    OK,
+    RESTORE,
+    BadRecord,
+    Scope,
+    command_part,
+    expand_known,
+    flatten,
+    judge_text,
+    keywords,
+    load_record,
+    norm,
+    only_looks,
+    pre,
+    program,
+    redirects,
+    relative,
+    save_record,
+    seal,
+    segments,
+    shell_of,
+    tell,
+    tests_scope,
+    to_path,
+)
 
 # ---- 哪些檔案是規格或關卡（路徑一律先轉小寫、反斜線換成 /）----
 # 規格和設計：.feature、ux/ 底下的設計檔，
 # 加上這個專案的設計文件（docs/UX設計.md、docs/網站規格.md、docs/ux/、docs/題庫.json）
-SPEC = re.compile(
-    r"(\.feature$|(^|/)ux/.+\.json$|(^|/)docs/(ux設計\.md$|網站規格\.md$|ux/|題庫\.json$))"
-)
+SPEC = re.compile(r"(\.feature$|(^|/)ux/.+\.json$|(^|/)docs/(ux設計\.md$|網站規格\.md$|ux/|題庫\.json$))")
 TEST_CONFIG = r"\.coveragerc|\.?pytest\.ini|setup\.cfg|tox\.ini|conftest\.py"
 # 資安檢查的設定檔：提交前的檢查、整理結果的程式、各工具的排除設定
 SECURITY_CONFIG = (r"\.githooks/|tools/security\.py$|security-accept\.toml$|\.gitleaks\.toml$|\.gitleaksignore$|"
                    r"\.semgrepignore$|zizmor\.ya?ml$")
+# 套件清單和鎖定檔、JavaScript 檢查（Biome、StrykerJS）的設定、哪些檔案不提交
+PACKAGE_CONFIG = (r"package\.json|package-lock\.json|uv\.lock|\.gitignore|biome\.jsonc?|"
+                  r"\.?stryker\.(conf|config)\.(json|js|mjs|cjs)")
 GATES = re.compile(
     r"(^|/)(\.github/workflows/|\.claude/|pyproject\.toml$|tools/report\.py$|tools/spec_mutation\.py$|"
-    r"tools/eol_check\.py$|claude\.md$|" + SECURITY_CONFIG + r"|(" + TEST_CONFIG + r")$)"
+    r"tools/eol_check\.py$|claude\.md$|" + SECURITY_CONFIG + r"|(" + TEST_CONFIG + r"|" + PACKAGE_CONFIG + r")$)"
 )
+# 守門員和測試鎖自己的紀錄：AI 用任何工具都不可以改，同意也不行
+RECORD = re.compile(r"(^|/)(\.claude/(guard|test-lock)|claude-guard)(/|$)")
 # 指令裡提到這些字，就當成「可能動到規格或關卡」
 MENTION = re.compile(
-    r"\.feature|ux/|\.github|\.claude|pyproject\.toml|report\.py|spec_mutation\.py|eol_check\.py|guard\.py|"
-    r"settings(\.local)?\.json|claude\.md|"
+    r"\.feature|(^|[^a-z0-9])ux/|\.github|\.claude|pyproject\.toml|report\.py|spec_mutation\.py|eol_check\.py|"
+    r"guard\.py|test_lock\.py|claude-guard|settings(\.local)?\.json|claude\.md|"
     r"ux設計|網站規格|題庫\.json|\.githooks|security\.py|security-accept|\.gitleaks|\.semgrepignore|zizmor\.ya?ml|"
-    + TEST_CONFIG
+    + TEST_CONFIG + "|" + PACKAGE_CONFIG
 )
-
-# ---- 確定只是看檔案、跑測試、提交的指令（白名單）----
-READ_ONLY = {
-    "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ls", "wc", "diff", "cmp", "stat",
-    "file", "echo", "printf", "pwd", "which", "true", "test", "[", "uniq", "cut", "tr", "jq", "nl", "md5sum",
-    "sha256sum", "realpath", "basename", "dirname", "tree", "cd", "read",
-}
-# 迴圈、條件的骨架字：本身不會改檔案，要看後面實際執行的指令
-SHELL_WORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "time"}
-SHELL_ENDS = {"done", "fi", "esac", "}"}
-XARGS_OPTIONS_WITH_VALUE = {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--arg-file", "--delimiter",
-                            "--max-args", "--max-procs", "--replace", "--max-lines", "--eof", "-j", "--jobs"}
-GIT_SAFE = {"status", "diff", "log", "show", "blame", "ls-files", "grep", "rev-parse", "add", "commit", "push",
-            "fetch", "remote", "shortlog", "describe"}
-GIT_DANGER = {"apply", "am", "clean", "restore", "stash", "reset", "checkout", "switch", "read-tree", "revert",
-              "cherry-pick"}
-GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--work-tree", "--git-dir", "--namespace", "--exec-path", "--config-env"}
-SEPARATORS = {";", "&&", "||", "|", "&", "|&", "(", ")"}
-REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
-UV_OPTIONS_WITH_VALUE = {"--group", "--directory", "--project", "--with", "--python", "-p", "--extra", "--package",
-                         "--env-file", "--only-group"}
-INLINE_CODE = {"python": "-c", "python3": "-c", "py": "-c", "node": "-e", "perl": "-e", "ruby": "-e", "bash": "-c",
-               "sh": "-c", "zsh": "-c", "pwsh": "-Command", "powershell": "-Command"}
-PATH_IN_CODE = re.compile(r"[^\s'\"`+,;:()\[\]{}<>|&=]*/[^\s'\"`+,;:()\[\]{}<>|&=]*")
-
-
-def norm(path: str) -> str:
-    return path.replace("\\", "/").lower()
 
 
 def is_protected(path: str) -> bool:
@@ -86,469 +101,682 @@ def is_protected(path: str) -> bool:
     return bool(SPEC.search(p) or GATES.search(p))
 
 
-def reason_for(path: str) -> str | None:
-    p = norm(path)
-    if SPEC.search(p):
-        return (f"AI 想修改規格或設計檔 {path}。規格和設計只能由你決定：請先看 AI 說明要改什麼、為什麼。"
-                "如果只是為了讓測試通過而改規格，請拒絕。")
-    if GATES.search(p):
-        return (f"AI 想修改給 AI 的規則或自動檢查的設定 {path}（例如 CLAUDE.md、測試關卡、覆蓋率門檻、測試設定）。"
-                "這會影響「改 A 壞 B」的防線，請確認 AI 的理由再同意。")
-    return None
+def gate_scope(project: Path, protected: set[str], restoring: bool = False) -> Scope:
+    records = {".git/claude-guard/approved.json", ".claude/guard/state.json"}
+    return Scope(project, set(protected) | records, lambda p: is_protected(p) or bool(RECORD.search(norm(p))), MENTION,
+                 restoring=restoring)
 
 
-def segments(cmd: str) -> list[list[str]] | None:
-    """把指令切成一段一段（用 ; && || | 隔開）；切不開（例如引號沒有配對）就回傳 None。"""
-    lexer = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
+# ---- 套件鎖定檔：先試跑，列出套件增減 ----
+
+LOCKS = {"uv.lock": ("pyproject.toml", ".python-version"), "package-lock.json": ("package.json", ".npmrc")}
+LOCK_OPTIONS = {"uv": {"--upgrade", "-U", "--quiet", "-q", "--upgrade-package", "-P"},
+                "npm": {"--ignore-scripts", "--package-lock-only", "--no-audit", "--no-fund"}}
+
+
+def packages(text: str, name: str) -> dict[str, set[str]]:
+    """鎖定檔裡有哪些套件、哪些版本。"""
+    found: dict[str, set[str]] = {}
+    if name == "uv.lock":
+        pairs = [(p["name"], p.get("version", "")) for p in tomllib.loads(text).get("package", [])]
+    else:
+        pairs = [(key.rsplit("node_modules/", 1)[-1], info.get("version", ""))
+                 for key, info in json.loads(text).get("packages", {}).items() if key]
+    for package, version in pairs:
+        found.setdefault(package, set()).add(version)
+    return found
+
+
+def package_changes(before: str, now: str, name: str) -> str:
     try:
-        tokens = list(lexer)
-    except ValueError:
+        old, new = packages(before, name) if before.strip() else {}, packages(now, name)
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return "看不懂新的內容，沒辦法列出套件增減。不確定就拒絕。"
+    lines = []
+    for package in sorted(old.keys() | new.keys()):
+        a, b = "、".join(sorted(old.get(package, ()))), "、".join(sorted(new.get(package, ())))
+        if package not in old:
+            lines.append(f"- 新增 {package} {b}")
+        elif package not in new:
+            lines.append(f"- 移除 {package} {a}")
+        elif a != b:
+            lines.append(f"- 換版本 {package} {a} → {b}")
+    return "\n".join(lines) or "- 套件和版本都沒有增減（只有其他內容改變）"
+
+
+def run_tool(args: list[str], folder: str) -> None:
+    subprocess.run([shutil.which(args[0]) or args[0], *args[1:]], cwd=folder, check=True, capture_output=True,
+                   timeout=100)
+
+
+def lock_command(cmd: str, shell: str, cwd: Path, project: Path) -> tuple[str, list[str], Path] | None:
+    """單純更新鎖定檔的指令（uv lock、npm install，不指定套件名稱）：回傳（鎖定檔, 試跑的指令, 資料夾）。"""
+    text, _ = flatten(cmd, shell == "PowerShell")
+    parts = segments(text.replace("\\", "/") if shell == "PowerShell" else text) or []
+    if len(parts) == 2 and parts[0][0] == "cd" and len(parts[0]) == 2:
+        cwd, parts = to_path(expand_known(parts[0][1], cwd), cwd), parts[1:]
+    if len(parts) != 1 or relative(cwd, project) is None:
         return None
-    parts, current = [], []
-    for token in tokens:
-        # 連在一起的符號（例如 "); "、"<("）也是分段：不然 `$(ls x); rm …` 會跟前面的 ls 黏成同一段
-        if token in SEPARATORS or (set(token) <= set("();&|<>") and any(ch in token for ch in "();|")):
-            if current:
-                parts.append(current)
-            current = []
-        else:
-            current.append(token)
-    if current:
-        parts.append(current)
-    return parts
-
-
-def writes_somewhere(tokens: list[str]) -> bool:
-    """有沒有把輸出導到檔案（導到 /dev/null 或 2>&1 不算）。"""
-    for i, token in enumerate(tokens):
-        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
-        if token in REDIRECTS and nxt != "/dev/null":
-            return True
-        if token == ">&" and not nxt.isdigit():
-            return True
-    return False
-
-
-def git_parts(tokens: list[str]) -> tuple[str, list[str]]:
-    """git 後面的子指令和參數（跳過 -C 路徑、-c 設定這類全域選項）。"""
-    i = 1
-    while i < len(tokens) and tokens[i].startswith("-"):
-        i += 2 if tokens[i] in GIT_OPTIONS_WITH_VALUE else 1     # --work-tree=. 這種寫法本身就是一個
-    return (tokens[i], tokens[i + 1:]) if i < len(tokens) else ("", [])
-
-
-def git_is_dangerous(tokens: list[str], cwd: Path) -> bool:
-    sub, args = git_parts(tokens)
-    if sub not in GIT_DANGER:
-        return False
-    force = any(a in ("-f", "--force", "--discard-changes") for a in args)
-    if sub == "stash":
-        return not args or args[0] not in ("list", "show")
-    if sub == "reset":
-        return "--hard" in args or "--merge" in args or "--keep" in args
-    if sub == "switch":                      # 換分支是平常的事；強制換（丟掉沒存的修改）才問
-        return force
-    if sub == "checkout":                    # 換分支、開新分支放行；強制、或是把檔案或資料夾換成某個版本，要問
-        named = [a for i, a in enumerate(args)
-                 if not a.startswith("-") and not (i and args[i - 1] in ("-b", "-B", "--orphan"))]
-        return force or "--" in args or "." in args or any((cwd / a).exists() for a in named)
-    return True
-
-
-def command_part(tokens: list[str]) -> list[str]:
-    """拿掉開頭的環境變數（X=1）和迴圈、條件的骨架字（do、done、while……），留下實際執行的指令。"""
-    while tokens and (tokens[0] in SHELL_WORDS or tokens[0] in SHELL_ENDS
-                      or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0])):
-        tokens = tokens[1:]
-    return tokens
-
-
-def after_options(args: list[str], with_value: set[str]) -> list[str]:
-    i = 0
-    while i < len(args) and args[i].startswith("-"):
-        i += 2 if args[i] in with_value else 1
-    return args[i:]
-
-
-def option_values(tokens: list[str]) -> list[str]:
-    """選項後面接的路徑：--junitxml=X、--cov-report=json:X 的 X。"""
-    values = []
-    for token in tokens:
-        if token.startswith("-") and "=" in token:
-            value = token.split("=", 1)[1]
-            values.append(re.sub(r"^(json|html|xml|lcov|annotate|markdown|markdown-append):", "", value))
-    return values
-
-
-def pytest_safe(args: list[str], cwd: Path, protected: set[str], project: Path) -> bool:
-    """跑測試是安全的，除非把結果檔或暫存資料夾指到規格或關卡上。"""
-    return not any(hits_for(v, cwd, protected, project) for v in option_values(args))
-
-
-def spec_mutation_safe(args: list[str], cwd: Path, protected: set[str], project: Path) -> bool:
-    """跑規格變異測試是安全的（只在 spec-mutants/ 底下的複本裡改），除非結果檔（--out）或專案資料夾指到規格或關卡上。
-    --out X 和 --out=X 兩種寫法都要看；不是選項的字一律當成路徑檢查。"""
-    values = [a.split("=", 1)[1] if a.startswith("-") else a for a in args if not a.startswith("-") or "=" in a]
-    return not any(is_protected(v) or hits_for(v, cwd, protected, project) for v in values)
-
-
-def report_safe(args: list[str], cwd: Path, protected: set[str], project: Path) -> bool:
-    """跑中文報表是安全的（只讀結果檔），除非 --out 把報表寫到規格或關卡上。--out X 和 --out=X 兩種寫法都要看。"""
-    outs = [a.split("=", 1)[1] for a in args if a.startswith("--out=")]
-    outs += [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--out"]
-    if args and args[-1] == "--out":
-        return False
-    return not any(is_protected(v) or hits_for(v, cwd, protected, project) for v in outs)
-
-
-def read_only(tokens: list[str], cwd: Path = Path("."), protected: frozenset | set = frozenset(),
-              project: Path = Path(".")) -> bool:
-    """這一段確定不會改檔案嗎？不確定就回傳 False。"""
-    tokens = command_part(tokens)
-    if not tokens:
-        return True
-    if writes_somewhere(tokens):
-        return False
-    name = os.path.basename(tokens[0])
-    args = tokens[1:]
-    if name in READ_ONLY or name == "for" or tokens[0] in ("<", "<<", "<<<"):   # for 那一行只是列出要跑哪些
-        return True
-    if name in ("xargs", "parallel"):        # 看 xargs 實際要執行的指令：只是看就放行，會改檔案就不是
-        inner = after_options(args, XARGS_OPTIONS_WITH_VALUE)
-        if name == "parallel" and ":::" in inner:
-            inner = inner[:inner.index(":::")]
-        return read_only(inner, cwd, protected, project)
-    if name == "pytest":
-        return pytest_safe(args, cwd, protected, project)
-    if name == "sed":
-        return not any(a.startswith("-i") or a.startswith("--in-place") for a in args)
-    if name == "find":
-        return not any(a in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf") for a in args)
-    if name == "ruff":
-        return bool(args) and args[0] == "check" and "--fix" not in args
-    if name == "mutmut":
-        return bool(args) and args[0] in ("run", "results", "show", "export-cicd-stats")
-    if name in ("python", "python3"):
-        rest = [a for a in args if a not in ("-B", "-I", "-u")]
-        if rest[:2] == ["-m", "pytest"]:
-            return pytest_safe(rest[2:], cwd, protected, project)
-        if rest and norm(rest[0]).endswith("tools/spec_mutation.py"):
-            return spec_mutation_safe(rest[1:], cwd, protected, project)
-        if rest and norm(rest[0]).endswith("tools/report.py"):
-            return report_safe(rest[1:], cwd, protected, project)
-        return bool(rest) and norm(rest[0]).endswith("tools/eol_check.py")     # 換行檢查只讀不改
+    args, outs, _ = redirects(parts[0])
+    name, rest = program(args[0]) if args else "", args[1:]
+    if outs or name not in LOCK_OPTIONS or rest[:1] not in ([["lock"]] if name == "uv" else [["install"], ["i"]]):
+        return None
+    options = [a for i, a in enumerate(rest[1:], start=1) if rest[i - 1] not in ("--upgrade-package", "-P")]
+    if not set(options) <= LOCK_OPTIONS[name]:
+        return None
     if name == "uv":
-        if not args or args[0] != "run":
-            return False
-        i, inner = 1, cwd
-        while i < len(args) and args[i].startswith("-"):
-            if args[i] in ("--directory", "--project") and i + 1 < len(args):
-                inner = cwd / args[i + 1]
-            i += 2 if args[i] in UV_OPTIONS_WITH_VALUE else 1
-        return read_only(args[i:], inner, protected, project) if i < len(args) else False
-    if name == "git":
-        sub, rest = git_parts(tokens)
-        if sub in GIT_SAFE:
+        return "uv.lock", ["uv", *rest], cwd
+    return "package-lock.json", ["npm", "install", "--package-lock-only", "--ignore-scripts"], cwd
+
+
+def try_lock(name: str, args: list[str], folder: Path) -> tuple[str, str]:
+    """在暫存資料夾試跑，不動到專案：回傳（套件增減, 新內容的指紋）。"""
+    with tempfile.TemporaryDirectory() as temp:
+        for file in (name, *LOCKS[name]):
+            if (folder / file).is_file():
+                shutil.copy(folder / file, temp)
+        before = (folder / name).read_text(encoding="utf-8") if (folder / name).is_file() else ""
+        run_tool(args, temp)
+        now = (Path(temp) / name).read_bytes()
+    return package_changes(before, now.decode("utf-8"), name), fingerprint(now)
+
+
+# ---- 視窗裡的說明 ----
+
+def excerpt(cmd: str) -> str:
+    """指令裡提到規格或關卡的那幾行（標出第幾行），不是開頭的一小段：讓藏在後面的也看得到。"""
+    lines = cmd.splitlines() or [""]
+    shown = [(n, line) for n, line in enumerate(lines, 1) if MENTION.search(norm(line))]
+    title = "提到規格或關卡的地方"
+    if not shown:
+        title, shown = "指令的開頭", list(enumerate(lines, 1))[:5]
+    text = "\n".join(f"第 {n} 行：{clip(line)}" for n, line in shown[:20])
+    more = f"\n……還有 {len(shown) - 20} 行也提到。" if len(shown) > 20 else ""
+    return f"{title}（指令一共 {len(lines)} 行）：\n{text}{more}"
+
+
+def clip(line: str) -> str:
+    """一行太長時，留下提到規格或關卡的那一段。"""
+    line = line.strip()
+    if len(line) <= 200:
+        return line
+    found = MENTION.search(norm(line))
+    start = max(0, found.start() - 80) if found else 0
+    return ("……" if start else "") + line[start:start + 200] + ("……" if start + 200 < len(line) else "")
+
+
+def names(hits: list[str]) -> str:
+    unique = list(dict.fromkeys(hits))
+    return "、".join(unique[:10]) + (f"……等 {len(unique)} 個" if len(unique) > 10 else "")
+
+
+def merges_pr(cmd: str, shell: str) -> bool:
+    text = flatten(cmd, shell == "PowerShell")[0]
+    for part in segments(text) or [text.split()]:
+        part = command_part(part)
+        if part and program(part[0]) == "gh" and (part[1:3] == ["pr", "merge"] or (
+                part[1:2] == ["api"] and any(re.search(r"/pulls/\d+/merge$|/merges$", t) for t in part))):
             return True
-        if sub in ("switch", "checkout"):    # 只有「開新分支」：git switch -c 名稱 / git checkout -b 名稱
-            return len(rest) == 2 and rest[0] in ("-c", "-C", "-b", "-B", "--create")
-        if sub == "branch":
-            return not any(a in ("-d", "-D", "-m", "-M", "--delete", "--move") for a in rest)
-        return False
     return False
 
 
-SHOWN_LENGTH = 300
+# ---- 替使用者送出關鍵字 ----
+
+# 會送出訊息、開新對話、排程的工具（和 settings.json 的名單一樣）
+TALKS = re.compile(r"CronCreate|ScheduleWakeup|SendMessage|SendToProject|RemoteTrigger|Agent|Task|Workflow|"
+                   r"mcp__scheduled-tasks__.*|mcp__ccd_session__.*|mcp__ccd_session_mgmt__.*|"
+                   r"mcp__claude-code-remote__.*")
+ONLY_YOU = ("AI 不可以替你送出關鍵字（#同意關卡、#還原關卡、#解鎖測試），也不可以用指令另開一個 Claude 對話："
+            "關鍵字只能由使用者自己打。請停下來，用白話說明需要使用者決定什麼。")
 
 
-def shown(cmd: str) -> str:
-    """確認說明裡的指令：太長就截斷，並且明講後面還有，不可以讓人以為看到的就是全部。"""
-    if len(cmd) <= SHOWN_LENGTH:
-        return cmd
-    rest = len(cmd) - SHOWN_LENGTH
-    return cmd[:SHOWN_LENGTH] + f"……\n（指令太長，後面還有 {rest} 個字沒顯示，請看確認視窗裡的完整指令）"
+def strings(data: object) -> list[str]:
+    if isinstance(data, str):
+        return [data]
+    inside = data.values() if isinstance(data, dict) else data if isinstance(data, list) else []
+    return [s for item in inside for s in strings(item)]
 
 
-def mentioned(cmd: str) -> list[str]:
-    """指令裡提到規格或關卡的字（不管在指令的哪個位置），讓藏在後面的也看得到。"""
-    words = re.split(r"[\s\"'<>|;&()=]+", cmd)
-    return list(dict.fromkeys(w for w in words if MENTION.search(norm(w))))
-
-
-def relative(path: Path, project: Path) -> str | None:
-    """專案裡的路徑（用 / 分隔）；不在專案裡就回傳 None。"""
-    try:
-        return Path(os.path.normpath(path)).relative_to(Path(os.path.normpath(project))).as_posix()
-    except ValueError:
-        return None
-
-
-def covers(rel: str, protected: set[str]) -> list[str]:
-    """這個路徑本身是規格或關卡，或是放著規格、關卡的資料夾，就回傳它涵蓋的檔案。"""
-    if rel in ("", "."):
-        return sorted(protected)
-    rel = rel.lower()                        # Windows、macOS 的檔名不分大小寫：.CLAUDE 就是 .claude
-    return sorted(p for p in protected if p.lower() == rel or p.lower().startswith(rel + "/"))
-
-
-KNOWN_VARS = re.compile(r"\$\{?(PWD|HOME)\}?(?![A-Za-z0-9_])")
-
-
-def expand_known(word: str, cwd: Path) -> str:
-    """看得出意思的變數先換成真的路徑：$PWD 是目前資料夾、$HOME 和開頭的 ~ 是使用者資料夾。"""
-    home = os.path.expanduser("~")
-    word = KNOWN_VARS.sub(lambda m: str(cwd) if m.group(1) == "PWD" else home, word)
-    return home + word[1:] if word == "~" or word.startswith("~/") else word
-
-
-def contains_project(target: Path, project: Path) -> bool:
-    """這個路徑是專案的上層資料夾（例如 ..、/）：刪掉或清空它，專案裡的規格和關卡全部都會被動到。"""
-    try:
-        Path(os.path.normpath(project)).relative_to(Path(os.path.normpath(target)))
-        return True
-    except ValueError:
+def speaks_for_user(tool: str, data: dict) -> bool:
+    """訊息裡有關鍵字嗎？交代子代理的工作（Agent、Task）常常會提到關鍵字的說明，只看是不是放在最開頭。"""
+    if not TALKS.fullmatch(tool):
         return False
+    if tool in ("Agent", "Task"):
+        return any(keywords(s)[0] for s in strings(data))
+    return any(KEYWORD.search(s) for s in strings(data))
 
 
-def hits_for(word: str, cwd: Path, protected: set[str], project: Path) -> list[str]:
-    """指令裡的一個字會碰到哪些規格或關卡檔案（萬用字元、變數、拆開的檔名都算進去）。"""
-    if not word or word == "/dev/null":
-        return []
-    word = expand_known(word, cwd)
-    special = re.search(r"[$`{]", word)
-    if special:                              # 有變數、看不出完整檔名：看它寫出的資料夾裡有沒有規格或關卡
-        prefix = word[:special.start()]
-        if "/" not in prefix:                # 只有 "$f"：看不出在哪個資料夾，交給「列出檔名的那一段」判斷
-            return []
-        folder = relative(cwd / prefix.rsplit("/", 1)[0], project)
-        return sorted(p for p in protected if folder is not None and posix_parent(p).lower() == folder.lower())
-    if any(ch in word for ch in "*?["):
-        found = []
-        for match in glob.glob(str(cwd / word), recursive=True):
-            rel = relative(Path(match), project)
-            if rel is not None:
-                found += covers(rel, protected)
-            elif contains_project(Path(match), project):   # 例如 /* 或 ../../* 包住了整個專案
-                found += sorted(protected)
-        return sorted(set(found))
-    target = cwd / word
-    rel = relative(target, project)
-    if rel is None:                          # 在專案外面：只有專案的上層資料夾才會動到規格或關卡
-        return sorted(protected) if contains_project(target, project) else []
-    # 不要求檔案存在：大小寫不同的寫法在分大小寫的電腦上找不到，在 Windows、macOS 上卻是同一個檔案
-    return covers(rel, protected)
+# ---- 用設定關掉守門員 ----
+
+SWITCH = "disableAllHooks"                   # Claude Code 的「關掉所有守門員」
+# Claude Code 的設定檔：專案的、本機的、使用者個人的（Windows 會忽略檔名最後的點和空白）
+SETTINGS_FILE = re.compile(r"(^|/)\.claude/settings(\.local)?\.json(::\$data)?[. ]*$")
+SETTINGS_WORD = re.compile(r"settings(\.local)?\.json")
+SWITCH_OFF = ("這個動作會關掉所有守門員，所以直接擋下：關掉以後，AI 改規格、改關卡都不會再問你。\n"
+              "怎麼處理：\n"
+              "- 你沒有要關 → 不用做任何事。請 AI 跳過這一項，其他設定可以另外改。\n"
+              "- 守門員壞了或擋錯了 → 不用關掉它，照 CLAUDE.md〈守門員故障或誤擋時〉恢復。\n"
+              "- 你真的想關 → AI 不可以代勞，只能你自己用記事本改設定檔。")
 
 
-def posix_parent(rel: str) -> str:
-    return rel.rsplit("/", 1)[0] if "/" in rel else ""
+def broken(path: str, problem: str) -> str:
+    return (f"設定檔 {path} 改完以後格式會壞掉（{problem}），所以直接擋下："
+            "Claude Code 讀不到壞掉的設定檔，裡面的守門員也不會執行。\n"
+            "怎麼處理：\n"
+            "- 你不用自己修。請 AI 重新讀這個檔案，補好格式再改一次（通常是少了或多了逗號、引號、括號）。\n"
+            "- 檔案原本就壞了 → 請 AI 一次寫入完整、正確的內容。")
 
 
-def hits_in_code(code: str, cwd: Path, protected: set[str], project: Path) -> list[str]:
-    """寫在指令裡的一小段程式（python -c "…"）提到的路徑；檔名可能被拆開，所以只要資料夾裡有規格或關卡就算。"""
-    found = []
-    for word in PATH_IN_CODE.findall(code):
-        if not word.strip("/"):              # 程式裡單獨的 / 多半是除號，不是根目錄
-            continue
-        hits = hits_for(word, cwd, protected, project)
-        if not hits and not (cwd / word).exists():
-            folder = relative((cwd / word).parent, project)
-            hits = [p for p in protected
-                    if folder is not None and posix_parent(p).lower() == folder.lower()]
-        found += hits
+def read_settings(text: str) -> dict:
+    """照 Claude Code 的標準讀設定檔；格式不對就報錯（ValueError）。"""
+    def refuse(word: str) -> None:
+        raise ValueError(f"不能寫 {word}")
+    data = json.loads(text, parse_constant=refuse)
+    if not isinstance(data, dict):
+        raise ValueError("最外層要是大括號 { }")
+    return data
+
+
+GUARD_SCRIPT = re.compile(r"\.claude/hooks/([\w-]+\.py)")
+NO_GUARD = ("改完以後，設定檔會少掉守門員或測試鎖的一部分，它們就不會執行了，所以直接擋下。\n"
+            "怎麼處理：\n"
+            "- 你沒有要拿掉它們 → 不用做任何事。請 AI 保留這些設定，只改其他地方。\n"
+            "- 守門員壞了或擋錯了 → 不用拿掉它，照 CLAUDE.md〈守門員故障或誤擋時〉恢復。\n"
+            "- 你真的想拿掉 → AI 不可以代勞，只能你自己用記事本改設定檔。\n少掉的是：")
+WAY = "⚠️ 這次會動到守門員的執行方式（例如等待時間、執行的指令）。不確定就拒絕。\n"
+STRICT = "提醒：設定檔只要有一個內容不合規定，Claude Code 可能整份都不讀，守門員也會停止。改完請重開 Claude Code 確認。"
+
+
+def guard_hooks(settings: dict) -> dict[tuple[str, str], list[tuple[set[str], dict]]]:
+    """設定檔裡，守門員和測試鎖在什麼時候執行：（時機, 程式）→ [(檢查哪些工具, 設定)]。寫法不合規定的不算。"""
+    found: dict[tuple[str, str], list[tuple[set[str], dict]]] = {}
+    hooks = settings.get("hooks")
+    for when, entries in (hooks if isinstance(hooks, dict) else {}).items():
+        for entry in entries if isinstance(entries, list) else []:
+            inner = entry.get("hooks") if isinstance(entry, dict) else None
+            for hook in inner if isinstance(inner, list) else []:
+                command = hook.get("command") if isinstance(hook, dict) and hook.get("type") == "command" else None
+                script = GUARD_SCRIPT.search(command) if isinstance(command, str) else None
+                if script:
+                    tools = set(str(entry.get("matcher") or "*").split("|"))
+                    found.setdefault((when, script.group(1)), []).append((tools, hook))
     return found
 
 
-def find_hits(args: list[str], cwd: Path, protected: set[str], project: Path) -> list[str]:
-    """find 會找到哪些規格或關卡：有 -name 篩選時，只算名稱對得上的（例如 -name '*.pyc' 碰不到規格）。"""
-    roots = []
-    for arg in args:
-        if arg.startswith("-") or arg in ("(", "!"):
-            break
-        roots.append(arg)
-    found = [h for root in roots or ["."] for h in hits_for(root, cwd, protected, project)]
-    names = [(args[i + 1], args[i] == "-iname") for i, a in enumerate(args[:-1]) if a in ("-name", "-iname")]
-    if names:
-        def matches(path: str) -> bool:
-            return any(fnmatch.fnmatchcase(part.lower() if nocase else part, pattern.lower() if nocase else pattern)
-                       for part in path.split("/") for pattern, nocase in names)
-        found = [h for h in found if matches(h)]
-    return found
+def missing_guard(old: dict, now: dict) -> str:
+    """改完以後少了哪些守門員的設定；沒有少就回傳空的。"""
+    before, after = guard_hooks(old), guard_hooks(now)
+    lost = []
+    for (when, script), entries in before.items():
+        tools = set().union(*(t for t, _ in entries))
+        kept = set().union(*(t for t, _ in after.get((when, script), [])))
+        if not kept:
+            lost.append(f"{when} 的 {script}")
+        elif "*" not in kept and tools - kept:
+            lost.append(f"{when} 的 {script} 不再檢查 {'、'.join(sorted(tools - kept))}")
+    return "；".join(lost)
 
 
-def listed(tokens: list[str], cwd: Path, protected: set[str], project: Path) -> list[str]:
-    """「列出檔名」的指令（ls、find、git ls-files、printf、grep -l、for … in）列到哪些規格或關卡。"""
-    tokens = command_part(tokens)
-    if not tokens:
-        return []
-    name, args = os.path.basename(tokens[0]), tokens[1:]
-    words = [a for a in args if not a.startswith("-")]
-    if name == "find":
-        return find_hits(args, cwd, protected, project)
-    if name in ("ls", "tree", "dir"):
-        words = words or ["."]
-    elif name == "for":
-        words = args[args.index("in") + 1:] if "in" in args else []
-    elif name in ("grep", "egrep", "fgrep", "rg"):
-        if not any(a in ("-e", "-f") or a.startswith("--regexp") for a in args):
-            words = words[1:]               # 第一個是要找的字，不是檔名
-        recursive = name == "rg" or any(re.match(r"^-[a-zA-Z]*[rR]", a) or a == "--recursive" for a in args)
-        words = words or (["."] if recursive else [])
-    elif name == "git" and git_parts(tokens)[0] in ("ls-files", "ls-tree", "grep"):
-        sub, rest = git_parts(tokens)
-        words = [a for a in rest if not a.startswith("-")]
-        if sub == "ls-tree" and words:
-            words = words[1:]
-        words = words or (["."] if sub == "ls-files" else [])
-    elif name not in ("printf", "echo"):
-        return []
-    return [h for w in words for h in hits_for(w, cwd, protected, project)]
+def settings_note(data: dict, target: Path) -> str:
+    """確認視窗裡，改設定檔要特別提醒的話。"""
+    before = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
+    try:
+        same = guard_hooks(read_settings(before)) == guard_hooks(read_settings(proposed(data, before)))
+    except ValueError:                       # 原本就壞了，沒得比
+        same = True
+    return "\n" + ("" if same else WAY) + STRICT
 
 
-def hits_in_segment(tokens: list[str], cwd: Path, protected: set[str], project: Path) -> list[str]:
-    tokens = command_part(tokens)
-    if tokens and os.path.basename(tokens[0]) == "find":
-        return find_hits(tokens[1:], cwd, protected, project)
-    found = []
-    name = os.path.basename(tokens[0]).lower() if tokens else ""
-    for i, token in enumerate(tokens[1:], start=1):
-        if INLINE_CODE.get(name) == tokens[i - 1]:
-            found += hits_in_code(token, cwd, protected, project)
-        elif token.startswith("-"):
-            found += [h for v in option_values([token]) for h in hits_for(v, cwd, protected, project)]
-        else:
-            found += hits_for(token.split("=", 1)[1] if re.match(r"^[A-Za-z_]\w*=", token) else token,
-                              cwd, protected, project)
-    return found
+def settings_problem(data: dict, target: Path, path: str, restoring: bool = False) -> str:
+    """改完的設定檔會關掉守門員，或格式會壞掉嗎？沒問題就回傳空的。"""
+    before = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
+    edits = [] if "content" in data else data.get("edits") or [data]
+    text = before
+    for edit in edits:
+        if edit.get("old_string", "") not in text:
+            return broken(path, "找不到 AI 想換掉的那段字，算不出會改成什麼")
+        text = proposed(edit, text)
+    try:
+        now = read_settings(proposed(data, before))
+    except ValueError as error:
+        where = f"第 {error.lineno} 行附近" if isinstance(error, json.JSONDecodeError) else str(error)
+        return broken(path, where)
+    try:
+        old = read_settings(before)
+    except ValueError:                       # 原本沒有檔案，或本來就壞了：當成什麼都沒設定
+        old = {}
+    turned_on = now.get(SWITCH, False) is not False and now[SWITCH] != old.get(SWITCH)
+    removed = old.get(SWITCH) is False and SWITCH not in now
+    if turned_on or removed:
+        return SWITCH_OFF
+    lost = "" if restoring else missing_guard(old, now)      # 使用者要求還原時，舊版本可能本來就比較少
+    return NO_GUARD + lost if lost else ""
 
 
-def merges_pr(tokens: list[str]) -> bool:
-    name = os.path.basename(tokens[0]) if tokens else ""
-    if name != "gh":
-        return False
-    if tokens[1:3] == ["pr", "merge"]:
-        return True
-    return len(tokens) > 1 and tokens[1] == "api" and any(re.search(r"/pulls/\d+/merge$|/merges$", t) for t in tokens)
+def switch_level(cmd: str, shell: str, cwd: Path, project: Path) -> int:
+    """指令裡有「關掉所有守門員」的設定名稱：會寫進設定檔就擋，交給不認得的程式就問；只是查詢、寫文件不管。"""
+    if SWITCH.lower() not in cmd.lower():
+        return OK
+    home = Path(os.path.expanduser("~"))
+    mine = {f".claude/{n}" for n in ("settings.json", "settings.local.json")}
+    for root in (project, home):
+        scope = Scope(root, mine, lambda p: bool(SETTINGS_FILE.search(norm(p))), SETTINGS_WORD)
+        if judge_text(cmd, shell, cwd, scope) == BLOCK:
+            return BLOCK
+    named = Scope(project, set(), lambda p: False, re.compile(SWITCH.lower()))
+    return ASK if judge_text(cmd, shell, cwd, named) >= ASK else OK
 
 
-def reason_for_command(cmd: str, shell: str, cwd: Path | None = None, protected: set[str] | None = None,
-                       project: Path | None = None) -> str | None:
-    cwd = cwd or Path.cwd()
-    project = project or cwd
-    protected = protected or set()
-    parts = None if shell == "PowerShell" else segments(cmd)
-    if parts is None:                        # PowerShell 或切不開的指令：提到規格或關卡就問
-        if not MENTION.search(norm(cmd)):
-            return None
-        return ("AI 想用指令改動規格或自動檢查的設定：\n" + shown(cmd) +
-                "\n指令提到：" + "、".join(mentioned(cmd)) + "\n請確認 AI 的理由再同意。")
-    here, unsafe, hits, places = cwd, False, [], []
-    for part in parts:
-        places.append(here)
-        if merges_pr(part):
-            return "AI 想合併 PR：\n" + shown(cmd) + "\n合併由你決定：請先看過 PR 的場景和中文報表再同意。"
-        if os.path.basename(part[0]) == "git" and git_is_dangerous(part, here):
-            return ("AI 想執行會一次改掉整個資料夾的 git 指令：\n" + shown(cmd) +
-                    "\n這可能把規格或關卡改回舊的版本，請確認 AI 的理由再同意。")
-        if read_only(part, here, protected, project):
-            if part[0] == "cd" and len(part) > 1:
-                here = here / part[1]
-            continue
-        unsafe = True
-        hits += hits_in_segment(part, here, protected, project)
-    # 先列出檔名、再交給別人改（ls … | xargs rm、for f in $(ls …)、find … | while read）：
-    # 檔名不會出現在改檔案的那一段，所以看「列出檔名」的那一段列到哪裡
-    chained = re.search(r"\||\$\(|`|<\(", cmd) or any(command_part(p)[:1] == ["for"] for p in parts)
-    if unsafe and chained:
-        hits += [h for part, place in zip(parts, places, strict=True) for h in listed(part, place, protected, project)]
-    if MENTION.search(norm(cmd)) and (unsafe or "$(" in cmd or "`" in cmd):
-        return ("AI 想用指令改動規格或自動檢查的設定：\n" + shown(cmd) +
-                "\n指令提到：" + "、".join(mentioned(cmd)) + "\n請確認 AI 的理由再同意。")
-    if hits:
-        listing = "、".join(list(dict.fromkeys(hits))[:10]) + ("……" if len(set(hits)) > 10 else "")
-        return ("AI 想執行的指令沒有寫出檔名，但會動到放著規格或關卡的地方：\n" + shown(cmd) +
-                "\n可能動到：" + listing + "\n請確認 AI 的理由再同意。")
-    return None
+# ---- 決定：放行（None）、問人（ask）、擋下（deny）----
+
+@dataclass
+class Answer:
+    level: str | None = None
+    reason: str = ""
+    promise: dict[str, str] = field(default_factory=dict)     # 使用者同意以後，哪些檔案算同意過（""：改完的內容都算）
 
 
-def decide(event: dict, project: Path | None = None, protected: set[str] | None = None) -> str | None:
-    """回傳要問人的理由；None 代表放行。"""
-    tool, data = event.get("tool_name", ""), event.get("tool_input", {}) or {}
-    if tool in ("Bash", "PowerShell"):
-        cwd = Path(event.get("cwd") or project or os.getcwd())
-        return reason_for_command(data.get("command", ""), tool, cwd, protected, project or cwd)
-    return reason_for(data.get("file_path") or data.get("notebook_path") or "")
+def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
+    """先看有沒有該擋的，再看是不是合併 PR：同一個指令裡夾帶改關卡，不可以只問要不要合併。"""
+    answer = decide_parts(cmd, shell, cwd, project, protected, restoring)
+    if answer.level == "ask" and judge_text(cmd, shell, cwd, tests_scope(project)) >= ASK:
+        answer.reason += "\n這個指令也可能會改到測試（tests/）。"     # 兩邊都問時只跳一個視窗，不確定顯示哪一邊的說明
+    if answer.level == "deny" or not merges_pr(cmd, shell):
+        return answer
+    shown = cmd if len(cmd) <= 1500 else cmd[:700] + "\n……中間省略……\n" + cmd[-700:]
+    more = "\n\n同一個指令裡還有另一件事：\n" + answer.reason if answer.level else ""
+    return Answer("ask", "AI 想合併 PR：\n" + shown + "\n合併由你決定：請先看過 PR 的場景和中文報表再同意。" + more,
+                  answer.promise)
 
 
-# ---- 事後檢查：記下動作前規格和關卡檔案的內容，動作後比對 ----
+def decide_parts(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
+    lock = lock_command(cmd, shell, cwd, project)
+    if lock:
+        name, args, folder = lock
+        rel = relative(folder / name, project) or name
+        try:
+            listing, digest = try_lock(name, args, folder)
+        except Exception as error:  # noqa: BLE001 — 算不出增減，就不能讓人看著清單決定
+            return Answer("deny", f"沒辦法先算出 {rel} 的套件增減（{type(error).__name__}），所以先不執行。"
+                                  "請確認網路和 pyproject.toml／package.json 的內容，再試一次。")
+        return Answer("ask", f"AI 想更新套件鎖定檔 {rel}。這會決定安裝哪些套件：\n{listing}\n"
+                             "不認識的套件請先問 AI 為什麼需要。", {rel: digest})
+    scope = gate_scope(project, protected, restoring)
+    level = judge_text(cmd, shell, cwd, scope)
+    if scope.sender:
+        return Answer("deny", ONLY_YOU)
+    switch = switch_level(cmd, shell, cwd, project)
+    if switch == BLOCK:
+        return Answer("deny", SWITCH_OFF)
+    if switch == ASK and level < ASK:
+        return Answer("ask", "AI 想執行守門員不認得的程式，指令裡有「關掉所有守門員」的設定名稱 " + SWITCH + "：\n"
+                      + clip(cmd) + "\n怎麼處理：請先問 AI 這個指令會做什麼。"
+                                    "只是查詢或寫說明就可以同意；不確定就拒絕。")
+    if level == BLOCK:
+        hint = "可能動到：" + names(scope.hits) + "\n" if scope.hits else ""
+        return Answer("deny", "不可以用指令改規格或關卡，因為使用者看不清楚會改成什麼樣子。\n" + excerpt(cmd)
+                      + "\n" + hint + "請改用編輯工具（Edit、Write），使用者會在視窗裡看到修改內容。"
+                        "套件請先用編輯工具改 pyproject.toml 或 package.json，再單獨執行 uv lock 或 npm install。")
+    if level == ASK and scope.whole:
+        return Answer("ask", "AI 想執行會一次改掉整個資料夾的 git 指令：\n" + clip(cmd)
+                      + "\n這可能把規格或關卡改回舊的版本，請確認 AI 的理由再同意。")
+    if level == ASK:
+        hint = "可能動到：" + names(scope.hits) + "\n" if scope.hits else ""
+        return Answer("ask", "AI 想執行的指令提到規格或關卡，或會叫別的程式執行，守門員不確定它會不會改到：\n"
+                      + excerpt(cmd) + "\n" + hint
+                      + "請確認 AI 的理由再同意。就算同意了，只要真的改到，後面的修改還是會先停下來問你。")
+    return Answer()
+
+
+def proposed(data: dict, before: str) -> str:
+    """編輯工具改完以後的內容。"""
+    if "content" in data:
+        return data["content"]
+    for edit in data.get("edits") or [data]:
+        old, new = edit.get("old_string", ""), edit.get("new_string", "")
+        before = before.replace(old, new) if edit.get("replace_all") else before.replace(old, new, 1)
+    return before
+
+
+def decide_edit(data: dict, cwd: Path, project: Path, restoring: bool = False) -> Answer:
+    path = data.get("file_path") or data.get("notebook_path") or ""
+    target = to_path(path, cwd)
+    rel = relative(target.resolve(), project.resolve()) or relative(target, project)
+    known = [path, target.as_posix(), rel or ""]                 # 捷徑或特別的寫法，也要看實際指到哪裡
+    if any(RECORD.search(norm(p)) for p in known):
+        return Answer("deny", f"{path} 是守門員或測試鎖的紀錄，只能由它們自己寫。AI 不可以改，使用者同意也不行。")
+    note = ""
+    if any(SETTINGS_FILE.search(norm(p)) for p in [*known, target.resolve().as_posix()]):
+        problem = settings_problem(data, target, path, restoring)
+        if problem:
+            return Answer("deny", problem)
+        note = settings_note(data, target)
+    promise = {rel: ""} if rel else {}
+    if any(SPEC.search(norm(p)) for p in known):
+        return Answer("ask", f"AI 想修改規格或設計檔 {path}。規格和設計只能由你決定：請先看 AI 說明要改什麼、為什麼。"
+                             "如果只是為了讓測試通過而改規格，請拒絕。", promise)
+    if not any(GATES.search(norm(p)) for p in known):
+        return Answer()
+    if target.name in LOCKS:
+        before = target.read_text(encoding="utf-8") if target.is_file() else ""
+        return Answer("ask", f"AI 想直接修改套件鎖定檔 {path}：\n"
+                      + package_changes(before, proposed(data, before), target.name), promise)
+    return Answer("ask", f"AI 想修改給 AI 的規則或自動檢查的設定 {path}。"
+                         "這會影響「改 A 壞 B」的防線，請確認 AI 的理由再同意。" + note, promise)
+
+
+def decide(event: dict, project: Path, protected: set[str], restoring: bool = False) -> Answer:
+    tool, data = event.get("tool_name", ""), event.get("tool_input") or {}
+    cwd = Path(event.get("cwd") or project)
+    shell = shell_of(tool)
+    if shell:
+        return decide_command(data.get("command", ""), shell, Path(data.get("cwd") or cwd), project, protected,
+                              restoring)
+    if speaks_for_user(tool, data):
+        return Answer("deny", ONLY_YOU)
+    return decide_edit(data, cwd, project, restoring) if tool in EDIT_TOOLS else Answer()
+
+
+# ---- 紀錄：使用者同意過的版本 ----
+
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "mutants", "spec-mutants", "__pycache__", ".pytest_cache",
-             ".ruff_cache", ".mypy_cache", ".hypothesis"}
+             ".ruff_cache", ".mypy_cache", ".hypothesis", ".stryker-tmp", ".wrangler"}
+ABSENT = "沒有這個檔案"
+
+
+def fingerprint(content: bytes) -> str:
+    """內容的指紋。換行方式不算（同一個版本在 Windows 可能變成 CRLF，那由換行檢查負責）。"""
+    return hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
 
 
 def snapshot(project: Path) -> dict[str, str]:
+    """現在每個規格和關卡檔案的指紋。"""
     found = {}
     for folder, dirs, files in os.walk(project):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        here = Path(folder).relative_to(project).as_posix()
+        ours = here == ".claude/hooks"       # Python 會優先用 __pycache__ 裡的暫存程式：守門員自己的要比對
+        dirs[:] = [d for d in dirs if (d not in SKIP_DIRS or (ours and d == "__pycache__"))
+                   and not (here == ".claude" and d == "worktrees")]
         for name in files:
-            path = Path(folder) / name
-            rel = path.relative_to(project).as_posix()
-            if is_protected(rel):
+            rel = name if here == "." else f"{here}/{name}"
+            if is_protected(rel) and not RECORD.search(norm(rel)):
                 try:
-                    found[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    found[rel] = fingerprint((project / rel).read_bytes())
                 except OSError:
                     found[rel] = "讀不到"
     return found
 
 
-def state_file(project: Path) -> Path:
-    """記錄放在系統暫存資料夾，不會出現在專案裡。"""
-    key = hashlib.sha256(str(project.resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / "claude-guard" / f"{key}.json"
-
-
-def save_state(project: Path, state: dict[str, str]) -> None:
-    path = state_file(project)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-
-
-def load_state(project: Path) -> dict[str, str] | None:
-    path = state_file(project)
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-
-
-def changes(before: dict[str, str] | None, now: dict[str, str]) -> str:
-    """兩份紀錄之間，規格和關卡檔案新增、修改、刪除了哪些（一行一個）。"""
-    if before is None:
-        return ""
-    lines = [f"- 新增了：{p}" for p in sorted(now.keys() - before.keys())]
-    lines += [f"- 改了：{p}" for p in sorted(now.keys() & before.keys()) if now[p] != before[p]]
-    lines += [f"- 刪掉了：{p}" for p in sorted(before.keys() - now.keys())]
-    return "\n".join(lines)
-
-
-def after(project: Path) -> dict | None:
-    now = snapshot(project)
-    listing = changes(load_state(project), now)
-    save_state(project, now)
-    if not listing:
+def git_folders(project: Path) -> tuple[Path, Path] | None:
+    """（這個工作資料夾的 .git, 共用的 .git）；worktree 的 .git 是一個檔案，裡面寫著真正的位置。"""
+    here = project / ".git"
+    if here.is_file():
+        here = project / here.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip()
+    if not here.is_dir():
         return None
-    return {
-        "systemMessage": "⚠️ 守門員事後檢查：剛才這個動作動到了規格或自動關卡的檔案：\n" + listing
-                         + "\n要不要還原？是你同意的修改就不用理會；不是的話，請跟 AI 說「還原」。",
-        "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "additionalContext": "剛才的動作動到了規格或自動關卡的檔案：\n" + listing
-                                 + "\n請停下來用白話告訴使用者改了什麼、為什麼，並問使用者要不要還原；"
-                                   "使用者沒有同意的修改要還原。",
-        },
-    }
+    common = here / "commondir"
+    return here, (here / common.read_text(encoding="utf-8").strip()).resolve() if common.is_file() else here
 
 
-def between(listing: str) -> str:
-    """兩個動作之間被改了：只說事實，不要說成 AI 做錯事（也可能是使用者自己改的）。"""
-    return ("這些檔案在上一個動作之後被改了（可能是你自己改的）：\n" + listing +
-            "\n是你知道的修改就按同意繼續；不知道是誰改的，可以先拒絕，請 AI 說明或還原。")
+def head_of(project: Path) -> str:
+    """現在在哪個分支、哪個提交。"""
+    folders = git_folders(project)
+    if not folders:
+        return ""
+    head = (folders[0] / "HEAD").read_text(encoding="utf-8").strip()
+    ref = head.removeprefix("ref: ")
+    if ref == head:
+        return head
+    if (folders[1] / ref).is_file():
+        return ref + " " + (folders[1] / ref).read_text(encoding="utf-8").strip()
+    packed = folders[1] / "packed-refs"
+    lines = packed.read_text(encoding="utf-8").splitlines() if packed.is_file() else []
+    return ref + " " + next((line.split(" ")[0] for line in lines if line.endswith(" " + ref)), "")
+
+
+def approved_file(project: Path) -> Path:
+    folders = git_folders(project)
+    return (folders[1] / "claude-guard" if folders else project / ".claude/guard") / "approved.json"
+
+
+def state_file(project: Path) -> Path:
+    return project / ".claude/guard/state.json"
+
+
+def differences(before: dict[str, str], now: dict[str, str]) -> list[str]:
+    """兩份指紋之間，新增、修改、刪除了哪些檔案。"""
+    return [p for p in sorted(before.keys() | now.keys()) if before.get(p) != now.get(p)]
+
+
+def describe(before: dict[str, str], now: dict[str, str]) -> str:
+    lines = [f"- {'新增了' if p not in before else '刪掉了' if p not in now else '改了'}：{p}"
+             for p in differences(before, now)]
+    return "\n".join(lines[:15]) + (f"\n……還有 {len(lines) - 15} 個" if len(lines) > 15 else "")
+
+
+def committed(project: Path, files: list[str]) -> bool:
+    """這些檔案就是目前這個提交的內容（不是換了分支以後又另外改的）。"""
+    result = subprocess.run(["git", "status", "--porcelain", "--ignored", "--", *files], cwd=project,
+                            capture_output=True, check=False)
+    return result.returncode == 0 and not result.stdout.strip()
+
+
+def version_at(project: Path, commit: str, name: str) -> str:
+    """某個提交裡，這個檔案的指紋。"""
+    shown = subprocess.run(["git", "show", f"{commit}:{name}"], cwd=project, capture_output=True, check=False)
+    return fingerprint(shown.stdout) if shown.returncode == 0 else ABSENT
+
+
+def parents(project: Path, commit: str) -> list[str]:
+    """這個提交是從哪些提交合併來的。"""
+    shown = subprocess.run(["git", "rev-parse", f"{commit}^@"], cwd=project, capture_output=True, text=True,
+                           check=False)
+    return shown.stdout.split() if shown.returncode == 0 else []
+
+
+def head_steps(project: Path) -> list[tuple[str, str, str]]:
+    """git 自己記的「HEAD 去過哪裡」：（從哪個提交, 到哪個提交, 做了什麼）。"""
+    folders = git_folders(project)
+    log = folders[0] / "logs/HEAD" if folders else None
+    if log is None or not log.is_file():
+        return []
+    lines = [line.partition("\t") for line in log.read_text(encoding="utf-8", errors="replace").splitlines()]
+    return [(*who.split(" ")[:2], what) for who, _, what in lines]
+
+
+def moved_by_git(project: Path, changed: list[str], before: dict[str, str], seen: int) -> bool:
+    """上次看過以後，這些檔案是切換分支或合併帶來的嗎？
+    seen 是上次看到第幾步。中間有提交把這些檔案換成別的內容，就不算（那是改檔案，不是切換分支）。"""
+    steps = head_steps(project)[seen:]
+    if not steps:
+        return False
+    for old, new, what in steps:
+        if re.match(r"(checkout:|merge |pull\b)", what):
+            continue
+        if not what.startswith("commit"):    # reset、rebase……：看不出來，問使用者
+            return False
+        if what.startswith("commit (merge)"):     # 合併到一半自己提交：內容要和合併的其中一邊一樣
+            sides = parents(project, new)
+            if any(version_at(project, new, name) not in [version_at(project, side, name) for side in sides]
+                   for name in changed):
+                return False
+            continue
+        for name in changed:
+            if version_at(project, new, name) not in (version_at(project, old, name), before.get(name, ABSENT)):
+                return False
+    return True
+
+
+@dataclass
+class Status:
+    now: dict[str, str]
+    versions: dict[str, list[str]] = field(default_factory=dict)
+    state: dict = field(default_factory=dict)
+    problem: str = ""                        # 還沒有人同意的地方；空的代表沒問題
+    notice: str = ""
+
+
+def review(project: Path) -> Status:
+    """比對現在的內容和使用者同意過的版本。"""
+    status = Status(snapshot(project))
+    try:
+        versions, state = load_record(approved_file(project)), load_record(state_file(project))
+    except BadRecord as error:
+        status.problem = (f"「同意過的版本」紀錄被改過或壞掉了（{error}），"
+                          "所以沒辦法確認目前的規格和關卡是不是你同意過的。")
+        return status
+    if versions is None:
+        status.problem = ("這個專案還沒有「同意過的版本」紀錄，"
+                          f"所以目前的 {len(status.now)} 個規格和關卡檔案都還沒有經過你同意。")
+        return status
+    status.versions, status.state = versions, state or {}
+    before, head = status.state.get("current"), head_of(project)
+    changed = differences(before if before is not None else versions, status.now)
+    changed = changed if before is not None else sorted(versions.keys() | status.now.keys())
+    if not changed:
+        if (status.state.get("head"), status.state.get("steps")) != (head, len(head_steps(project))):
+            keep(project, status, head)
+        return status
+    known = all(status.now.get(p, ABSENT) in versions.get(p, []) for p in changed)
+    if (known and before is not None and head and head != status.state.get("head") and committed(project, changed)
+            and moved_by_git(project, changed, before, status.state.get("steps", 0))):
+        listing = names([p if p in status.now else f"{p}（這個分支沒有）" for p in changed])
+        status.notice = f"ℹ️ 切換或合併了分支，這些規格或關卡檔案跟著變；都是你同意過的版本，已放行：{listing}。"
+        keep(project, status, head)
+    else:
+        status.problem = "這些規格或關卡檔案變了，而且沒有經過你同意：\n" + describe(before or {}, status.now)
+    return status
+
+
+def keep(project: Path, status: Status, head: str) -> None:
+    """現在的內容都是同意過的：記成目前的狀態。"""
+    status.state = {**status.state, "current": status.now, "head": head, "shown": "",
+                    "steps": len(head_steps(project))}
+    save_record(state_file(project), status.state)
+
+
+def approve(project: Path, status: Status, files: list[str] | None = None) -> None:
+    """記下使用者同意的版本：files 只算這幾個檔案，不給就是現在的全部。"""
+    before = status.state.get("current")
+    chosen = files if files is not None else sorted(status.now.keys() | status.versions.keys() | (before or {}).keys())
+    current = dict(before or {})
+    for name in chosen:
+        seen = status.versions.setdefault(name, [])
+        if before is not None and name not in before and ABSENT not in seen:
+            seen.append(ABSENT)              # 之前同意的狀態裡沒有這個檔案，切回去時不見了也沒關係
+        version = status.now.get(name, ABSENT)
+        if version not in seen:
+            seen.append(version)
+        current.pop(name, None)
+        if name in status.now:
+            current[name] = status.now[name]
+    save_record(approved_file(project), status.versions)
+    status.state = {**status.state, "current": current, "head": head_of(project), "shown": "",
+                    "steps": len(head_steps(project))}
+    save_record(state_file(project), status.state)
+
+
+# ---- 使用者送出的訊息 ----
+
+HOW = ("怎麼辦（請使用者自己打在訊息最開頭，貼上的不算）：\n"
+       f"- 內容沒問題，要繼續 → {AGREE}\n"
+       f"- 不要這些修改 → {RESTORE}（這一輪開放 AI 把它改回來，每個檔案仍會跳視窗）\n"
+       "- 不知道是誰改的 → 直接問 AI；AI 現在還是可以查看檔案。")
+
+
+def warn(project: Path, status: Status) -> str:
+    """告訴使用者哪裡不對，並記下「使用者看到的是哪一個版本」：之後又被改掉的話，#同意關卡 不算數。"""
+    shown = seal(status.now)
+    if status.state and status.state.get("shown") != shown:
+        status.state = {**status.state, "shown": shown}
+        save_record(state_file(project), status.state)
+    return status.problem + "\n" + HOW
+
+
+def on_prompt(event: dict, project: Path) -> dict | None:
+    status = review(project)
+    found, _ = keywords(event.get("prompt") or "")
+    if status.state and (status.state.get("waiting") or status.state.get("restoring")):
+        status.state = {**status.state, "waiting": {}, "restoring": False}
+        save_record(state_file(project), status.state)
+    if AGREE in found and (status.problem or not status.state):
+        shown = status.state.get("shown")
+        if shown and shown != seal(status.now):
+            text = "⚠️ 你看到清單以後，檔案又被改了，所以剛才的同意先不算數。\n" + warn(project, status)
+            return tell("UserPromptSubmit", text, text)
+        listing = describe(status.state.get("current") or {}, status.now)
+        approve(project, status)
+        return tell("UserPromptSubmit",
+                    f"✅ 已記住你同意的版本（一共 {len(status.now)} 個規格和關卡檔案）。這次同意的是：\n"
+                    + (listing or "- 目前的全部內容"), "使用者已用 #同意關卡 同意目前的規格和關卡內容，可以繼續。")
+    if (AGREE in found or RESTORE in found) and not status.problem:
+        return tell("UserPromptSubmit", "✅ 目前的規格和關卡都是你同意過的版本，守門員正常運作，不用做其他事。", "")
+    if RESTORE in found:
+        if not status.state:
+            return tell("UserPromptSubmit", "⚠️ 沒有可以對照的紀錄，沒辦法還原。\n" + status.problem + "\n" + HOW, "")
+        status.state = {**status.state, "restoring": True}
+        save_record(state_file(project), status.state)
+        return tell("UserPromptSubmit", "↩️ 這一輪開放 AI 把下面的檔案改回來，每個檔案仍會跳視窗：\n" + status.problem,
+                    "使用者用 #還原關卡 要求還原：只把下面的檔案改回使用者同意過的內容，不要做其他修改。\n"
+                    + status.problem)
+    if status.problem:
+        text = "⛔ " + warn(project, status)
+        return tell("UserPromptSubmit", text, "規格或關卡有沒經過使用者同意的內容，修改會被擋住，不要繞過。\n" + text)
+    return {"systemMessage": status.notice} if status.notice else None
+
+
+def on_stop(project: Path) -> dict | None:
+    status = review(project)
+    if status.state and (status.state.get("waiting") or status.state.get("restoring")):
+        status.state = {**status.state, "waiting": {}, "restoring": False}
+        save_record(state_file(project), status.state)
+    if status.problem:
+        return {"systemMessage": "⛔ " + warn(project, status)}
+    return {"systemMessage": status.notice} if status.notice else None
+
+
+# ---- 動作的前後 ----
+
+def before(event: dict, project: Path) -> dict | None:
+    status = review(project)
+    restoring = bool(status.state.get("restoring"))
+    tool, data = event.get("tool_name", ""), event.get("tool_input") or {}
+    shell = shell_of(tool)
+    changes = tool in EDIT_TOOLS or (shell is not None and not only_looks(data.get("command", ""), shell))
+    if status.problem and changes and not restoring:
+        return pre("deny", "修改先停下來。" + warn(project, status))
+    answer = decide(event, project, set(status.now), restoring)
+    if status.problem and changes and answer.level is None:
+        return pre("deny", "這一輪只開放把規格和關卡改回來，其他修改先停著。" + status.problem)
+    if answer.level == "ask" and answer.promise:
+        if event.get("permission_mode") in ("bypassPermissions", "dontAsk"):
+            return pre("deny", "目前的權限模式不會跳出確認視窗，所以不可以改規格或關卡。請使用者換回會問人的模式。")
+        waiting = {**status.state.get("waiting", {}), str(event.get("tool_use_id") or ""): answer.promise}
+        status.state = {**status.state, "waiting": waiting}
+        save_record(state_file(project), status.state)
+    if answer.level:
+        return pre(answer.level, answer.reason)
+    return {"systemMessage": status.notice} if status.notice else None
+
+
+def after(event: dict, project: Path) -> dict | None:
+    status = review(project)
+    number = str(event.get("tool_use_id") or "")
+    promise = (status.state.get("waiting") or {}).get(number) if number else None
+    if promise:                              # 使用者在視窗同意了這個動作：只有說好的檔案、說好的內容算同意
+        waiting = {k: v for k, v in status.state["waiting"].items() if k != number}
+        status.state = {**status.state, "waiting": waiting}
+        agreed = [name for name, digest in promise.items() if digest in ("", status.now.get(name))]
+        if agreed:
+            approve(project, status, agreed)
+        else:
+            save_record(state_file(project), status.state)
+        status = review(project)
+    if status.problem:
+        text = warn(project, status)
+        return tell("PostToolUse", "⛔ 守門員：後續的修改先停下來。" + text,
+                    text + "\n請停下來，用白話告訴使用者改了什麼、為什麼，等使用者回覆。不要想辦法繞過。")
+    return {"systemMessage": status.notice} if status.notice else None
 
 
 def project_dir(event: dict) -> Path:
@@ -556,40 +784,29 @@ def project_dir(event: dict) -> Path:
 
 
 def confused(error: Exception) -> str:
-    return (f"守門員看不懂這個動作（{type(error).__name__}），為了安全先停下來問你。"
-            "請看 AI 要做什麼；不確定就拒絕。")
+    return (f"守門員看不懂這個動作（{type(error).__name__}：{error}），為了安全先停下來問你。"
+            "請看 AI 要做什麼；不確定就拒絕。一直出現的話，請照 CLAUDE.md〈守門員故障或誤擋時〉恢復。")
 
 
 def main() -> None:
+    event: dict = {}
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))   # Windows 也用 UTF-8 讀
-        if not isinstance(event, dict):
-            raise TypeError("收到的不是一個動作")
-    except Exception as error:  # noqa: BLE001 — 看不懂就問人
-        event, reason = None, confused(error)
-    if event is not None and event.get("hook_event_name") == "PostToolUse":
-        result = after(project_dir(event))
-        if result:
-            print(json.dumps(result))
-        return
-    if event is not None:
-        try:
-            project = project_dir(event)
-            now = snapshot(project)
-            listing = changes(load_state(project), now)
-            save_state(project, now)
-            reason = decide(event, project, set(now))
-            if listing:                      # 上一個動作之後（背景指令、失敗的指令、人自己）改了規格或關卡
-                reason = between(listing) + ("\n\n" + reason if reason else
-                                             "\nAI 這次要做的動作本身不用確認，問你只是因為上面這些修改。")
-        except Exception as error:  # noqa: BLE001 — 守門員出任何錯都不可以放行
-            reason = confused(error)
-    if reason:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "ask",
-            "permissionDecisionReason": reason,
-        }}))                                   # 中文轉成跳脫字元，Windows 終端機也不會亂碼
+        name, project = event.get("hook_event_name"), project_dir(event)
+        if name == "UserPromptSubmit":
+            result = on_prompt(event, project)
+        elif name == "Stop":
+            result = on_stop(project)
+        elif name == "PostToolUse":
+            result = after(event, project)
+        else:
+            result = before(event, project)
+    except Exception as error:  # noqa: BLE001 — 守門員出任何錯都不可以默默放行
+        name = event.get("hook_event_name") if isinstance(event, dict) else None
+        result = ({"systemMessage": "⚠️ " + confused(error)} if name in ("UserPromptSubmit", "Stop", "PostToolUse")
+                  else pre("ask", confused(error)))
+    if result:
+        print(json.dumps(result))            # 中文轉成跳脫字元，Windows 終端機也不會亂碼
 
 
 if __name__ == "__main__":

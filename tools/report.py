@@ -42,9 +42,11 @@ SPEC = re.compile(r"(\.feature$|(^|/)ux/.+\.json$|(^|/)docs/(ux設計\.md$|網�
 TEST_CONFIG = r"\.coveragerc|\.?pytest\.ini|setup\.cfg|tox\.ini|conftest\.py"
 SECURITY_CONFIG = (r"\.githooks/|tools/security\.py$|security-accept\.toml$|\.gitleaks\.toml$|\.gitleaksignore$|"
                    r"\.semgrepignore$|zizmor\.ya?ml$")
+PACKAGE_CONFIG = (r"package\.json|package-lock\.json|uv\.lock|\.gitignore|biome\.jsonc?|"
+                  r"\.?stryker\.(conf|config)\.(json|js|mjs|cjs)")
 GATES = re.compile(
     r"(^|/)(\.github/workflows/|\.claude/|pyproject\.toml$|tools/report\.py$|tools/spec_mutation\.py$|"
-    r"tools/eol_check\.py$|claude\.md$|" + SECURITY_CONFIG + r"|(" + TEST_CONFIG + r")$)"
+    r"tools/eol_check\.py$|claude\.md$|" + SECURITY_CONFIG + r"|(" + TEST_CONFIG + r"|" + PACKAGE_CONFIG + r")$)"
 )
 
 
