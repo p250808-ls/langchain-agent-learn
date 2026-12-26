@@ -47,6 +47,7 @@ from shared import (
     KEYWORD,
     OK,
     RESTORE,
+    SHELLS,
     BadRecord,
     Scope,
     command_part,
@@ -66,6 +67,7 @@ from shared import (
     seal,
     segments,
     shell_of,
+    substitutions,
     tell,
     tests_scope,
     to_path,
@@ -102,12 +104,26 @@ def is_protected(path: str) -> bool:
     return bool(SPEC.search(p) or GATES.search(p))
 
 
-def gate_scope(project: Path, protected: set[str], restoring: bool = False) -> Scope:
-    records = {".git/claude-guard/approved.json", ".claude/guard/state.json",
-               ".claude/test-lock/unlocked", ".claude/test-lock/baseline.json"}
-    records |= {f".claude/test-lock/{p.name}" for p in (project / ".claude" / "test-lock").glob("unlock-*.diff")}
+def gate_scope(project: Path, protected: set[str], restoring: bool = False, lock: bool = False) -> Scope:
+    """lock：測試鎖的紀錄也列進清單。"""
+    records = {".git/claude-guard/approved.json", ".claude/guard/state.json"}
+    if lock:
+        records |= {".claude/test-lock/unlocked", ".claude/test-lock/baseline.json"}
+        records |= {f".claude/test-lock/{p.name}" for p in (project / ".claude/test-lock").glob("unlock-*.diff")}
     return Scope(project, set(protected) | records, lambda p: is_protected(p) or bool(RECORD.search(norm(p))), MENTION,
                  restoring=restoring)
+
+
+def judge_gates(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool
+                ) -> tuple[int, Scope]:
+    """清單有沒有測試鎖的紀錄，結果可能不同（檔名藏在變數裡時，列進去反而比較鬆）：兩種都看，取比較嚴的。"""
+    found = []
+    for lock in (False, True):
+        scope = gate_scope(project, protected, restoring, lock)
+        found.append((judge_text(cmd, shell, cwd, scope), scope))
+        if found[-1][0] == BLOCK:
+            break
+    return max(found, key=lambda pair: pair[0])
 
 
 # ---- 套件鎖定檔：先試跑，列出套件增減 ----
@@ -208,14 +224,66 @@ def clip(line: str) -> str:
     return ("……" if start else "") + line[start:start + 200] + ("……" if start + 200 < len(line) else "")
 
 
+# ---- 會不會讀出登入憑證：認得的寫法一定問人（這是「決定」的一部分，不靠說明程式）----
+
+SECRET_FILE = re.compile(
+    r"(\.git-credentials|/\.claude/\.credentials\.json|/\.aws/credentials|/[._]netrc|/\.pypirc|/\.cred[^/]*\*|"
+    r"/(\.config/gh|github cli)/hosts\.yml|/\.docker/config\.json|/\.ssh/id_[^./]+)$", re.I)
+SECRET_VAR = re.compile(r"\$(env:)?\{?(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN)\b")
+SECRET_TEXT = re.compile(r"auth\s+token|--show-token|credential\s+fill|\.git-credentials|\.credentials\.json", re.I)
+PRINTS = {"echo", "printf", "printenv", "write-output", "write-host"}
+NOT_READING = re.compile(r"ls|echo|printf|test|\[+|stat|find|rm|cd|wc|touch|mkdir|(test|write|remove)-.*|"
+                         r"get-(child)?item")
+
+
+def reads_secret(cmd: str, shell: str, depth: int = 0) -> bool:
+    powershell = shell == "PowerShell"
+    text, bodies = flatten(cmd.replace("\r\n", "\n"), powershell)
+    if powershell:
+        text = re.sub(r"(\$[\w:]+) *\+?=(?!=)", r"\1 = ", text.replace("\\", "/"))
+    parts = segments(text)
+    if parts is None or depth > 3:           # 切不開：有這些字就問
+        return bool(SECRET_TEXT.search(cmd) or SECRET_VAR.search(cmd))
+    inside = substitutions(text) + [s for body, runs in bodies if runs for s in substitutions(body)]
+    for part in parts:
+        args, _, ins = redirects(command_part(part))
+        args = args[2:] if powershell and args[1:2] == ["="] else args
+        if any(SECRET_FILE.search("/" + i) for i in ins) or (args and part_reads_secret(args)):
+            return True
+        if args and program(args[0]) in SHELLS | {"eval", "iex", "invoke-expression", "uv", "env", "xargs"}:
+            inside += [a for a in args[1:] if " " in a]                    # bash -c '…'
+    return any(reads_secret(piece, shell, depth + 1) for piece in inside)
+
+
+def part_reads_secret(args: list[str]) -> bool:
+    """一個程式和它的參數，會不會把登入憑證讀出來。"""
+    first = 0
+    while first < len(args) - 1 and (program(args[first]) in ("uv", "run", "xargs", "command", "winpty")
+                                     or first and args[first].startswith("-")):
+        first += 1                           # uv run、xargs 後面才是真正執行的程式
+    args = args[first:]
+    name, rest = program(args[0]), args[1:]
+    plain = [a for a in rest if not a.startswith("-")][:2]
+    if name == "gh":
+        return plain == ["auth", "token"] or (plain == ["auth", "status"] and bool({"-t", "--show-token"} & set(rest)))
+    if name == "git" and any(a.startswith("credential") for a in rest[:3]):
+        return bool({"fill", "get"} & set(rest))
+    prints = name in PRINTS or args[0].startswith("$")
+    if prints and any(SECRET_VAR.search("$" + a if name == "printenv" else a) for a in args):
+        return True
+    words = rest[1:] if name in ("grep", "sed", "awk", "jq") else rest            # 第一個字是要找的內容
+    return not NOT_READING.fullmatch(name) and any(SECRET_FILE.search("/" + norm(w)) for w in words)
+
+
 # ---- 問人的視窗：一行白話，「記號＋做什麼（位置）｜問你是因為：一句話」 ----
 # 視窗一次只看得到約 3 行，換行會被擠成一段，所以盡量不超過 60 個字，用「｜」分段。
-# 🔴 是要特別小心的動作，🟡 是其他；沒有綠色，因為說明只看指令的文字，不能保證安全。
+# 🔴 有危險動作；❓ 看不懂；🟡 都認得的一般動作。沒有綠色，因為說明只看指令的文字，不能保證安全。
 
+MARKS = ("🔴", "🟡", "❓")
 NO_WORDS = "🔴沒辦法產生說明，請看原文，看不懂就拒絕"
 SECRET_WHY = "拿到的人可以用你的身分做事"
-SECRET_TEXT = re.compile(r"auth\s+token|--show-token|credential\s+fill|\.git-credentials|\.credentials\.json|"
-                         r"\$(env:)?\{?(GH|GITHUB)_TOKEN", re.I)
+EXPLAIN = Path(__file__).with_name("explain.py")
+EXPLAIN_SECONDS = 5                          # 超過就不等了：守門員自己逾時的話，每個動作都會被擋下
 
 
 def because(why: list[str]) -> str:
@@ -225,35 +293,34 @@ def because(why: list[str]) -> str:
 def base_name(path: str) -> str:
     """只留最後一段。檔名是 AI 取的：說明用到的符號要換掉，不可以假裝成說明的其他部分。"""
     name = path.replace("\\", "/").rstrip("/").rpartition("/")[2] or "整個專案"
-    name = "".join("_" if ch in "｜；（）🔴🟡🟢" or not ch.isprintable() else ch for ch in name)
+    name = "".join("_" if ch in "｜；（）🔴🟡🟢❓" or not ch.isprintable() else ch for ch in name)
     return name if len(name) <= 20 else "…" + name[-19:]
 
 
-def explain_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], why: list[str]
-                    ) -> tuple[str, bool]:
-    """（視窗的文字, 會不會讀出登入憑證）。why 是要問人的原因。
+def gate_kind(rel: str, protected: set[str]) -> str:
+    """專案裡的這個路徑是「規格」還是「關卡」；都不是就是空的。"""
+    files = covers(rel, protected) or [rel]
+    return "和".join(kind for kind, names in (("規格", SPEC), ("關卡", GATES))
+                    if any(names.search(norm(f)) for f in files))
 
-    說明只是給人看的：產生說明的程式不管怎麼壞，都改用固定文字，不可以影響放行或問人。
+
+def explain_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], why: list[str]) -> str:
+    """視窗的文字；why 是要問人的原因。決定要問人以後才會叫它，所以它不會影響放行、問人或擋下。
+
+    說明由另一個程式（explain.py）產生：它出錯、自己結束、亂印東西或卡住，這裡都只是改用固定文字。
     """
-    def gate(rel: str) -> str:
-        files = covers(rel, protected) or [rel]
-        kinds = [kind for kind, names in (("規格", SPEC), ("關卡", GATES)) if any(names.search(norm(f)) for f in files)]
-        return "和".join(kinds)
-
+    secret = reads_secret(cmd, shell)
+    asked = {"cmd": cmd, "shell": shell, "cwd": str(cwd), "project": str(project), "protected": sorted(protected),
+             "why": why, "secret": secret}
     try:
-        import explain  # 放在這裡：檔案壞掉或不見時，守門員照樣能執行
-
-        notes = explain.explain(cmd, shell, cwd, project, gate)
-        why = [SECRET_WHY] * notes.secret + why
-        no_line = [re.sub(r"（第 \d+ 行）", "", w) for w in why]
-        no_name = [re.sub(r"改到 .*", "改到規格或關卡", re.sub(r"改到測試 [^，]*", "改到測試", w)) for w in no_line]
-        texts = [explain.first_line(notes, explain.LIMIT - len(because(w))) + because(w)
-                 for w in (why, no_line, no_name)]
-        fits = [text for text in texts if len(text) <= explain.LIMIT]      # 放不下時，先省略第幾行，再省略檔名
-        return fits[0] if fits else texts[1], notes.secret
-    except Exception:
-        secret = bool(SECRET_TEXT.search(cmd))
-        return NO_WORDS + because([SECRET_WHY] * secret + why), secret
+        done = subprocess.run([sys.executable, "-B", "-X", "utf8", str(EXPLAIN)], input=json.dumps(asked).encode(),
+                              capture_output=True, timeout=EXPLAIN_SECONDS, check=True)
+        text = json.loads(done.stdout)
+        if isinstance(text, str) and text.startswith(MARKS) and text.isprintable():
+            return text
+    except Exception as error:  # noqa: BLE001 — 不管怎麼壞，都照樣問人
+        print(f"說明程式沒有成功：{type(error).__name__}", file=sys.stderr)
+    return NO_WORDS + because([SECRET_WHY] * secret + why)
 
 
 def unsure(cmd: str, hits: list[str]) -> str:
@@ -439,6 +506,7 @@ class Answer:
     reason: str = ""
     promise: dict[str, str] = field(default_factory=dict)     # 使用者同意以後，哪些檔案算同意過（""：改完的內容都算）
     detail: str = ""                         # 套件增減的清單，接在說明後面
+    extra: bool = False                      # 只是因為讀憑證才問：其他規則要擋的，照樣擋
 
 
 def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
@@ -449,8 +517,11 @@ def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: se
     why = ["合併由你決定"] * merges_pr(cmd, shell) + [answer.reason] * (answer.level == "ask")
     if why and judge_text(cmd, shell, cwd, tests_scope(project)) >= ASK:
         why.append("可能會改到測試")         # 兩道都問時只跳一個視窗，不確定顯示哪一邊的說明
-    text, secret = explain_command(cmd, shell, cwd, project, protected, why)        # 放行或問人只看 secret
-    return Answer("ask", text + answer.detail, answer.promise) if why or secret else answer
+    extra = not why and reads_secret(cmd, shell)
+    if not why and not extra:
+        return answer
+    text = explain_command(cmd, shell, cwd, project, protected, why)       # 到這裡已經決定要問人，才產生說明
+    return Answer("ask", text + answer.detail, answer.promise, extra=extra)
 
 
 def decide_parts(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
@@ -464,8 +535,7 @@ def decide_parts(cmd: str, shell: str, cwd: Path, project: Path, protected: set[
             return Answer("deny", f"沒辦法先算出 {rel} 的套件增減（{type(error).__name__}），所以先不執行。"
                                   "請確認網路和 pyproject.toml／package.json 的內容，再試一次。")
         return Answer("ask", LOCK_WHY, {rel: digest}, one_line(listing))
-    scope = gate_scope(project, protected, restoring)
-    level = judge_text(cmd, shell, cwd, scope)
+    level, scope = judge_gates(cmd, shell, cwd, project, protected, restoring)
     if scope.sender:
         return Answer("deny", ONLY_YOU)
     switch = switch_level(cmd, shell, cwd, project)
@@ -814,7 +884,7 @@ def before(event: dict, project: Path) -> dict | None:
     if status.problem and changes and not restoring:
         return pre("deny", "修改先停下來。" + warn(project, status))
     answer = decide(event, project, set(status.now), restoring)
-    if status.problem and changes and answer.level is None:
+    if status.problem and changes and (answer.level is None or answer.extra):
         return pre("deny", "這一輪只開放把規格和關卡改回來，其他修改先停著。" + status.problem)
     if answer.level == "ask" and answer.promise:
         if event.get("permission_mode") in ("bypassPermissions", "dontAsk"):

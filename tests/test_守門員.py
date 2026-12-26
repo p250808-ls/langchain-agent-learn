@@ -1231,7 +1231,7 @@ def test_合併_PR_夾帶不確定的程式_兩件事都要寫在視窗(project)
 def test_合併_PR_後面還有很長的指令_視窗會提醒有看不懂的部分(project):
     answer, reason = project.bash("gh pr merge 3; echo " + "字" * 300 + "; sometool 最後一段")
     assert answer == "問人"
-    assert reason.startswith("🔴有看不懂的部分；合併 PR 3（GitHub）")
+    assert reason.startswith("🔴合併 PR 3（GitHub）；有一段看不懂會做什麼")
 
 
 def test_單純合併_PR_照舊問人(project):
@@ -1684,3 +1684,17 @@ def test_使用者自己打的完整關鍵字_旁邊有貼上的內容也算(pro
 def test_恢復步驟寫清楚合併前後_和讓_uv_跑不起來的檔案(words):
     text = (HOOKS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
     assert words in text.split("## 守門員故障或誤擋時", 1)[1].split("\n## ", 1)[0]
+
+
+@pytest.mark.parametrize("command", [
+    "rm -rf app; gh auth token",
+    "echo $GH_TOKEN; echo x > app/a.py",
+    "mkdir f; gh auth status --show-token",
+    "cat ~/.git-credentials; mkdir f",
+])
+def test_還原的那一輪_夾帶讀憑證_和以前一樣擋下其他修改(project, command):
+    project.write("CLAUDE.md", "# 被改掉\n")
+    project.say("#還原關卡")
+    answer, reason = project.bash(command)
+    assert answer == "擋下", reason
+    assert "這一輪只開放" in reason

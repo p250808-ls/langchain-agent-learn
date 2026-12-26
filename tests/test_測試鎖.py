@@ -131,15 +131,19 @@ def test_解鎖沒寫檔名_視窗要提醒(project):
 
 def test_看不出會不會改到測試_視窗的文字(project):
     assert project.bash("sometool tests/test_a.py") == (
-        "問人", "🔴看不懂，建議拒絕，請 AI 拆短｜問你是因為：可能會改到測試 test_a.py 等檔案")
+        "問人", "❓看不懂會做什麼｜問你是因為：可能會改到測試 test_a.py 等檔案")
     assert project.bash("python x.py tests/test_a.py CLAUDE.md") == (
         "問人", "🟡執行程式 x.py（專案）｜問你是因為：可能會改到測試 test_a.py 等檔案，也可能改到規格或關卡")
 
 
 @pytest.mark.parametrize("command", ["sometool tests/test_a.py", "rm tests/test_b.py"])
-def test_產生說明的程式不見了_照樣問人(project, monkeypatch, command):
+@pytest.mark.parametrize("code", [None, "raise SystemExit(0)\n", "import os\nos._exit(0)\n"])
+def test_產生說明的程式不見了_或自己結束_照樣問人(project, monkeypatch, command, code):
     project.say("#解鎖測試 tests/test_a.py")
-    monkeypatch.setitem(sys.modules, "explain", None)
+    path = project.root / "壞掉的說明.py"
+    if code:
+        path.write_text(code, encoding="utf-8")
+    monkeypatch.setattr(sys.modules["guard"], "EXPLAIN", path)
     answer, reason = project.bash(command)
     assert answer == "問人"
     assert reason.startswith("🔴沒辦法產生說明")

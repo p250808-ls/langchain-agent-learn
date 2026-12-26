@@ -111,7 +111,7 @@ def before_tool(event: dict, project: Path) -> None:
     if level == shared.ASK:                  # 解鎖時也一樣問：看不出會改哪些檔案，就不能算在解鎖的範圍裡
         gates = "，也可能改到規格或關卡" * bool(MENTION.search(shared.norm(data["command"])))
         why = [f"可能會改到測試{few(files)}{gates}"]
-        answer("ask", explain_command(data["command"], shell or "", folder, project, set(), why)[0])
+        answer("ask", explain_command(data["command"], shell or "", folder, project, set(), why))
     elif allowed is None:
         answer("deny", f"這個動作會改到 tests/（{names}）。tests/ 已經鎖住。"
                        f"要改的話，請使用者在訊息開頭打「{KEYWORD} 檔名」解鎖這一輪。")
@@ -119,7 +119,7 @@ def before_tool(event: dict, project: Path) -> None:
         locked = few([f for f in files if f.lower() not in allowed]).strip() or "有些檔案"
         why = [f"{locked} 不在你解鎖的清單裡" if allowed else "你解鎖時沒有寫檔名，每個檔案都要問"]
         if shell:
-            answer("ask", explain_command(data["command"], shell, folder, project, set(), why)[0])
+            answer("ask", explain_command(data["command"], shell, folder, project, set(), why))
         else:
             verb = "寫入" if "content" in data else "修改"
             answer("ask", f"🔴{verb}{few(files)}（專案的測試）" + because(why))
