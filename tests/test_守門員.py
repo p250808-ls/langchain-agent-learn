@@ -1496,7 +1496,7 @@ def test_停下來時_提交和固定檢查有名單外的選項_不可以執行
     " --mutation mutants/mutmut-cicd-stats.json --coverage-json coverage.json --spec-mutation spec-mutation.json"
     " --changed-since main",
     "uv run --no-project python tools/eol_check.py", "python tools/check_env.py",
-    "cd /tmp && git commit --no-verify -m x",                                            # 別的專案不歸這裡管
+    "cd /srv/other && git commit --no-verify -m x",                                      # 別的專案不歸這裡管
 ]))
 def test_提交和固定檢查_照規則檔寫的指令_照常放行(project, command, expected):
     answer, reason = project.bash(command)
