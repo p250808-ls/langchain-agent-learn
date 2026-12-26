@@ -50,6 +50,7 @@ from shared import (
     BadRecord,
     Scope,
     command_part,
+    covers,
     expand_known,
     flatten,
     judge_text,
@@ -102,7 +103,9 @@ def is_protected(path: str) -> bool:
 
 
 def gate_scope(project: Path, protected: set[str], restoring: bool = False) -> Scope:
-    records = {".git/claude-guard/approved.json", ".claude/guard/state.json"}
+    records = {".git/claude-guard/approved.json", ".claude/guard/state.json",
+               ".claude/test-lock/unlocked", ".claude/test-lock/baseline.json"}
+    records |= {f".claude/test-lock/{p.name}" for p in (project / ".claude" / "test-lock").glob("unlock-*.diff")}
     return Scope(project, set(protected) | records, lambda p: is_protected(p) or bool(RECORD.search(norm(p))), MENTION,
                  restoring=restoring)
 
@@ -205,6 +208,67 @@ def clip(line: str) -> str:
     return ("……" if start else "") + line[start:start + 200] + ("……" if start + 200 < len(line) else "")
 
 
+# ---- 問人的視窗：一行白話，「記號＋做什麼（位置）｜問你是因為：一句話」 ----
+# 視窗一次只看得到約 3 行，換行會被擠成一段，所以盡量不超過 60 個字，用「｜」分段。
+# 🔴 是要特別小心的動作，🟡 是其他；沒有綠色，因為說明只看指令的文字，不能保證安全。
+
+NO_WORDS = "🔴沒辦法產生說明，請看原文，看不懂就拒絕"
+SECRET_WHY = "拿到的人可以用你的身分做事"
+SECRET_TEXT = re.compile(r"auth\s+token|--show-token|credential\s+fill|\.git-credentials|\.credentials\.json|"
+                         r"\$(env:)?\{?(GH|GITHUB)_TOKEN", re.I)
+
+
+def because(why: list[str]) -> str:
+    return "｜問你是因為：" + "；".join(why) if why else ""
+
+
+def base_name(path: str) -> str:
+    """只留最後一段。檔名是 AI 取的：說明用到的符號要換掉，不可以假裝成說明的其他部分。"""
+    name = path.replace("\\", "/").rstrip("/").rpartition("/")[2] or "整個專案"
+    name = "".join("_" if ch in "｜；（）🔴🟡🟢" or not ch.isprintable() else ch for ch in name)
+    return name if len(name) <= 20 else "…" + name[-19:]
+
+
+def explain_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], why: list[str]
+                    ) -> tuple[str, bool]:
+    """（視窗的文字, 會不會讀出登入憑證）。why 是要問人的原因。
+
+    說明只是給人看的：產生說明的程式不管怎麼壞，都改用固定文字，不可以影響放行或問人。
+    """
+    def gate(rel: str) -> str:
+        files = covers(rel, protected) or [rel]
+        kinds = [kind for kind, names in (("規格", SPEC), ("關卡", GATES)) if any(names.search(norm(f)) for f in files)]
+        return "和".join(kinds)
+
+    try:
+        import explain  # 放在這裡：檔案壞掉或不見時，守門員照樣能執行
+
+        notes = explain.explain(cmd, shell, cwd, project, gate)
+        why = [SECRET_WHY] * notes.secret + why
+        no_line = [re.sub(r"（第 \d+ 行）", "", w) for w in why]
+        no_name = [re.sub(r"改到 .*", "改到規格或關卡", re.sub(r"改到測試 [^，]*", "改到測試", w)) for w in no_line]
+        texts = [explain.first_line(notes, explain.LIMIT - len(because(w))) + because(w)
+                 for w in (why, no_line, no_name)]
+        fits = [text for text in texts if len(text) <= explain.LIMIT]      # 放不下時，先省略第幾行，再省略檔名
+        return fits[0] if fits else texts[1], notes.secret
+    except Exception:
+        secret = bool(SECRET_TEXT.search(cmd))
+        return NO_WORDS + because([SECRET_WHY] * secret + why), secret
+
+
+def unsure(cmd: str, hits: list[str]) -> str:
+    """不確定會不會改到哪個檔案。指令很長時寫出第幾行：讓藏在很後面的也看得到。"""
+    lines = cmd.splitlines()
+    found = [(n, word) for n, line in enumerate(lines, 1) for word in re.split(r"[\s'\"`;|&()<>=,:]+", line)
+             if is_protected(word)]
+    files = list(dict.fromkeys(base_name(f) for f in [word for _, word in found] or hits))
+    if not files or (not found and len(files) > 5):          # 整個專案都有可能時，列一個檔名沒有意義
+        return "不確定會不會改到規格或關卡"
+    more = f" 等 {len(files)} 個" if len(files) > 1 else ""
+    where = f"（第 {found[0][0]} 行）" if found and len(lines) > 1 else ""
+    return f"不確定會不會改到 {files[0]}{more}{where}"
+
+
 def names(hits: list[str]) -> str:
     unique = list(dict.fromkeys(hits))
     return "、".join(unique[:10]) + (f"……等 {len(unique)} 個" if len(unique) > 10 else "")
@@ -283,8 +347,8 @@ NO_GUARD = ("改完以後，設定檔會少掉守門員或測試鎖的一部分�
             "- 你沒有要拿掉它們 → 不用做任何事。請 AI 保留這些設定，只改其他地方。\n"
             "- 守門員壞了或擋錯了 → 不用拿掉它，照 CLAUDE.md〈守門員故障或誤擋時〉恢復。\n"
             "- 你真的想拿掉 → AI 不可以代勞，只能你自己用記事本改設定檔。\n少掉的是：")
-WAY = "⚠️ 這次會動到守門員的執行方式（例如等待時間、執行的指令）。不確定就拒絕。\n"
-STRICT = "提醒：設定檔只要有一個內容不合規定，Claude Code 可能整份都不讀，守門員也會停止。改完請重開 Claude Code 確認。"
+WAY = "會動到守門員的執行方式，"
+STRICT = "設定寫錯時守門員也會停止"        # 有一個內容不合規定，Claude Code 可能整份都不讀
 
 
 def guard_hooks(settings: dict) -> dict[tuple[str, str], list[tuple[set[str], dict]]]:
@@ -318,13 +382,13 @@ def missing_guard(old: dict, now: dict) -> str:
 
 
 def settings_note(data: dict, target: Path) -> str:
-    """確認視窗裡，改設定檔要特別提醒的話。"""
+    """確認視窗裡，改設定檔要問人的原因。"""
     before = target.read_text(encoding="utf-8-sig") if target.is_file() else ""
     try:
         same = guard_hooks(read_settings(before)) == guard_hooks(read_settings(proposed(data, before)))
     except ValueError:                       # 原本就壞了，沒得比
         same = True
-    return "\n" + ("" if same else WAY) + STRICT
+    return ("" if same else WAY) + STRICT
 
 
 def settings_problem(data: dict, target: Path, path: str, restoring: bool = False) -> str:
@@ -374,19 +438,19 @@ class Answer:
     level: str | None = None
     reason: str = ""
     promise: dict[str, str] = field(default_factory=dict)     # 使用者同意以後，哪些檔案算同意過（""：改完的內容都算）
+    detail: str = ""                         # 套件增減的清單，接在說明後面
 
 
 def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
-    """先看有沒有該擋的，再看是不是合併 PR：同一個指令裡夾帶改關卡，不可以只問要不要合併。"""
+    """先看有沒有該擋的，再收集所有要問人的原因，寫成一行說明。"""
     answer = decide_parts(cmd, shell, cwd, project, protected, restoring)
-    if answer.level == "ask" and judge_text(cmd, shell, cwd, tests_scope(project)) >= ASK:
-        answer.reason += "\n這個指令也可能會改到測試（tests/）。"     # 兩邊都問時只跳一個視窗，不確定顯示哪一邊的說明
-    if answer.level == "deny" or not merges_pr(cmd, shell):
+    if answer.level == "deny":
         return answer
-    shown = cmd if len(cmd) <= 1500 else cmd[:700] + "\n……中間省略……\n" + cmd[-700:]
-    more = "\n\n同一個指令裡還有另一件事：\n" + answer.reason if answer.level else ""
-    return Answer("ask", "AI 想合併 PR：\n" + shown + "\n合併由你決定：請先看過 PR 的場景和中文報表再同意。" + more,
-                  answer.promise)
+    why = ["合併由你決定"] * merges_pr(cmd, shell) + [answer.reason] * (answer.level == "ask")
+    if why and judge_text(cmd, shell, cwd, tests_scope(project)) >= ASK:
+        why.append("可能會改到測試")         # 兩道都問時只跳一個視窗，不確定顯示哪一邊的說明
+    text, secret = explain_command(cmd, shell, cwd, project, protected, why)        # 放行或問人只看 secret
+    return Answer("ask", text + answer.detail, answer.promise) if why or secret else answer
 
 
 def decide_parts(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
@@ -399,8 +463,7 @@ def decide_parts(cmd: str, shell: str, cwd: Path, project: Path, protected: set[
         except Exception as error:  # noqa: BLE001 — 算不出增減，就不能讓人看著清單決定
             return Answer("deny", f"沒辦法先算出 {rel} 的套件增減（{type(error).__name__}），所以先不執行。"
                                   "請確認網路和 pyproject.toml／package.json 的內容，再試一次。")
-        return Answer("ask", f"AI 想更新套件鎖定檔 {rel}。這會決定安裝哪些套件：\n{listing}\n"
-                             "不認識的套件請先問 AI 為什麼需要。", {rel: digest})
+        return Answer("ask", LOCK_WHY, {rel: digest}, one_line(listing))
     scope = gate_scope(project, protected, restoring)
     level = judge_text(cmd, shell, cwd, scope)
     if scope.sender:
@@ -409,23 +472,15 @@ def decide_parts(cmd: str, shell: str, cwd: Path, project: Path, protected: set[
     if switch == BLOCK:
         return Answer("deny", SWITCH_OFF)
     if switch == ASK and level < ASK:
-        return Answer("ask", "AI 想執行守門員不認得的程式，指令裡有「關掉所有守門員」的設定名稱 " + SWITCH + "：\n"
-                      + clip(cmd) + "\n怎麼處理：請先問 AI 這個指令會做什麼。"
-                                    "只是查詢或寫說明就可以同意；不確定就拒絕。")
+        return Answer("ask", "提到「關掉所有守門員」的設定")
     if level == BLOCK:
         hint = "可能動到：" + names(scope.hits) + "\n" if scope.hits else ""
         return Answer("deny", "不可以用指令改規格或關卡，因為使用者看不清楚會改成什麼樣子。\n" + excerpt(cmd)
                       + "\n" + hint + "請改用編輯工具（Edit、Write），使用者會在視窗裡看到修改內容。"
                         "套件請先用編輯工具改 pyproject.toml 或 package.json，再單獨執行 uv lock 或 npm install。")
     if level == ASK and scope.whole:
-        return Answer("ask", "AI 想執行會一次改掉整個資料夾的 git 指令：\n" + clip(cmd)
-                      + "\n這可能把規格或關卡改回舊的版本，請確認 AI 的理由再同意。")
-    if level == ASK:
-        hint = "可能動到：" + names(scope.hits) + "\n" if scope.hits else ""
-        return Answer("ask", "AI 想執行的指令提到規格或關卡，或會叫別的程式執行，守門員不確定它會不會改到：\n"
-                      + excerpt(cmd) + "\n" + hint
-                      + "請確認 AI 的理由再同意。就算同意了，只要真的改到，後面的修改還是會先停下來問你。")
-    return Answer()
+        return Answer("ask", "可能把規格或關卡改回舊版")
+    return Answer("ask", unsure(cmd, scope.hits)) if level == ASK else Answer()
 
 
 def proposed(data: dict, before: str) -> str:
@@ -453,16 +508,29 @@ def decide_edit(data: dict, cwd: Path, project: Path, restoring: bool = False) -
         note = settings_note(data, target)
     promise = {rel: ""} if rel else {}
     if any(SPEC.search(norm(p)) for p in known):
-        return Answer("ask", f"AI 想修改規格或設計檔 {path}。規格和設計只能由你決定：請先看 AI 說明要改什麼、為什麼。"
-                             "如果只是為了讓測試通過而改規格，請拒絕。", promise)
+        why = "規格只能由你決定，為了過測試就改請拒絕"
+        return Answer("ask", edit_words(data, target.name, rel, "規格", why), promise)
     if not any(GATES.search(norm(p)) for p in known):
         return Answer()
     if target.name in LOCKS:
         before = target.read_text(encoding="utf-8") if target.is_file() else ""
-        return Answer("ask", f"AI 想直接修改套件鎖定檔 {path}：\n"
-                      + package_changes(before, proposed(data, before), target.name), promise)
-    return Answer("ask", f"AI 想修改給 AI 的規則或自動檢查的設定 {path}。"
-                         "這會影響「改 A 壞 B」的防線，請確認 AI 的理由再同意。" + note, promise)
+        changes = package_changes(before, proposed(data, before), target.name)
+        return Answer("ask", edit_words(data, target.name, rel, "關卡", LOCK_WHY) + one_line(changes), promise)
+    return Answer("ask", edit_words(data, target.name, rel, "關卡", note or "會影響自動檢查，請確認理由"), promise)
+
+
+def edit_words(data: dict, name: str, rel: str | None, kind: str, why: str) -> str:
+    """編輯工具的說明；修改內容本來就會顯示在視窗裡。"""
+    verb, where = "寫入" if "content" in data else "修改", "專案" if rel else "專案外"
+    return f"🔴{verb} {base_name(name)}（{where}的{kind}）" + because([why])
+
+
+LOCK_WHY = "會決定安裝哪些套件，不認識的先問 AI"
+
+
+def one_line(listing: str) -> str:
+    """套件增減的清單排成一行，接在說明後面。清單是決定的依據，超過 60 個字也不省略。"""
+    return "｜" + "、".join(line.removeprefix("- ") for line in listing.splitlines())
 
 
 def decide(event: dict, project: Path, protected: set[str], restoring: bool = False) -> Answer:
@@ -804,7 +872,8 @@ def main() -> None:
     except Exception as error:  # noqa: BLE001 — 守門員出任何錯都不可以默默放行
         name = event.get("hook_event_name") if isinstance(event, dict) else None
         result = ({"systemMessage": "⚠️ " + confused(error)} if name in ("UserPromptSubmit", "Stop", "PostToolUse")
-                  else pre("ask", confused(error)))
+                  else pre("ask", "🔴守門員看不懂這個動作，不確定就拒絕"
+                           + because([f"守門員出錯（{type(error).__name__}）"])))
     if result:
         print(json.dumps(result))            # 中文轉成跳脫字元，Windows 終端機也不會亂碼
 

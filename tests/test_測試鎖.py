@@ -113,6 +113,38 @@ def test_自己放一個解鎖檔_不算解鎖(project):
     assert project.edit("tests/test_a.py")[0] == "擋下"
 
 
+# ---- 問人的視窗：一行白話，和守門員同一種格式 ----
+
+def test_改到沒解鎖的測試檔_視窗的文字(project):
+    project.say("#解鎖測試 tests/test_a.py")
+    assert project.bash("rm tests/test_b.py") == (
+        "問人", "🔴刪除 test_b.py（專案的測試）｜問你是因為：test_b.py 不在你解鎖的清單裡")
+    assert project.edit("tests/test_b.py") == (
+        "問人", "🔴修改 test_b.py（專案的測試）｜問你是因為：test_b.py 不在你解鎖的清單裡")
+
+
+def test_解鎖沒寫檔名_視窗要提醒(project):
+    project.say("#解鎖測試")
+    assert project.edit("tests/test_a.py") == (
+        "問人", "🔴修改 test_a.py（專案的測試）｜問你是因為：你解鎖時沒有寫檔名，每個檔案都要問")
+
+
+def test_看不出會不會改到測試_視窗的文字(project):
+    assert project.bash("sometool tests/test_a.py") == (
+        "問人", "🔴看不懂，建議拒絕，請 AI 拆短｜問你是因為：可能會改到測試 test_a.py 等檔案")
+    assert project.bash("python x.py tests/test_a.py CLAUDE.md") == (
+        "問人", "🟡執行程式 x.py（專案）｜問你是因為：可能會改到測試 test_a.py 等檔案，也可能改到規格或關卡")
+
+
+@pytest.mark.parametrize("command", ["sometool tests/test_a.py", "rm tests/test_b.py"])
+def test_產生說明的程式不見了_照樣問人(project, monkeypatch, command):
+    project.say("#解鎖測試 tests/test_a.py")
+    monkeypatch.setitem(sys.modules, "explain", None)
+    answer, reason = project.bash(command)
+    assert answer == "問人"
+    assert reason.startswith("🔴沒辦法產生說明")
+
+
 # ---- 沒解鎖時，改 tests/ 的動作要擋下 ----
 
 @pytest.mark.parametrize("command", [
