@@ -1744,3 +1744,51 @@ def test_return_後面直接印出憑證_照樣問人(project):
 def test_前面多了轉向或_return_平常的指令照常放行(project, tool, command):
     answer, reason = project.ask(tool, command=command)
     assert answer == "放行", reason
+
+
+# ---- 二十四、還原關卡那一輪：前面多了轉向或 return 的指令，照樣擋下 ----
+
+@pytest.fixture
+def restoring(project):
+    """關卡被改過，使用者打了 #還原關卡。"""
+    project.write("CLAUDE.md", "# 被改掉\n")
+    project.say("#還原關卡")
+    return project
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "2>/dev/null gh pr merge 3"), ("PowerShell", "return gh pr merge 3"),
+    ("Bash", "2>/dev/null git reset --hard"), ("PowerShell", "return git reset --hard"),
+    ("Bash", "2>/dev/null git stash"), ("PowerShell", "return git stash"),
+    ("Bash", "2>/dev/null git restore app/a.py"), ("PowerShell", "return git restore app/a.py"),
+    ("Bash", "2>/dev/null gh auth token"), ("PowerShell", "return gh auth token"),
+    ("Bash", "echo hi; 2>/dev/null gh pr merge 3"), ("PowerShell", "if ($x) { return gh pr merge 3 }"),
+])
+def test_還原的那一輪_前面多了轉向或_return_照樣擋下(restoring, tool, command):
+    answer, reason = restoring.ask(tool, command=command)
+    assert answer == "擋下", reason
+    assert "這一輪只開放" in reason
+
+
+@pytest.mark.parametrize("command", ["gh pr merge 3", "git stash", "git reset --hard", "git restore app/a.py",
+                                     "gh pr merge 3 2>/dev/null", "bash -c '2>/dev/null git stash'"])
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_還原的那一輪_直接寫的指令_和以前一樣問人(restoring, tool, command):
+    answer, reason = restoring.ask(tool, command=command)
+    assert answer == "問人", reason
+
+
+def test_還原的那一輪_用編輯工具把關卡改回來_照樣可以做(restoring):
+    assert restoring.edit("CLAUDE.md", "# 被改掉", "# 規則")[0] == "問人"
+    restoring.write("CLAUDE.md", FILES["CLAUDE.md"])
+    assert "停下來" not in restoring.done()
+    restoring.end_turn()
+    assert restoring.edit("app/a.py")[0] == "放行"
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "2>/dev/null git status"), ("Bash", "2>/dev/null cat CLAUDE.md"), ("PowerShell", "Get-Content CLAUDE.md"),
+])
+def test_還原的那一輪_純查看照常放行(restoring, tool, command):
+    answer, reason = restoring.ask(tool, command=command)
+    assert answer == "放行", reason

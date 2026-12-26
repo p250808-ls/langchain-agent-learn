@@ -13,7 +13,8 @@ import os
 import re
 import shlex
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -129,8 +130,7 @@ class Scope:
     restoring: bool = False
     carries: bool = False                    # 有沒有夾帶執行別的指令
     sender: bool = False                     # AI 想替使用者送出關鍵字，或用指令另開一個 Claude 對話
-    as_written: bool = False                 # 照原本的順序讀，不整理程式名稱前面的轉向和 return
-    moved: bool = False                      # 有沒有整理過
+    moved: bool = False                      # 有沒有整理過程式名稱前面的轉向和 return
 
     def guards_gates(self) -> bool:
         return self.looks(".claude/hooks/x")
@@ -277,12 +277,25 @@ def is_redirect(token: str) -> bool:
     return token in REDIRECTS or token == ">&" or (token != "" and set(token) <= set("<>&"))
 
 
+READING = {"as_written": False}              # 現在是不是照原本的順序讀
+
+
+@contextmanager
+def as_written() -> Iterator[None]:
+    """這裡面的判斷都照原本的順序讀，不整理程式名稱前面的轉向和 return。"""
+    before, READING["as_written"] = READING["as_written"], True
+    try:
+        yield
+    finally:
+        READING["as_written"] = before
+
+
 def program_first(tokens: list[str], powershell: bool) -> list[str]:
     """寫在程式名稱前面的轉向（2>/dev/null git push）搬到最後面；PowerShell 的 return 拿掉。
 
     PowerShell 的 return 後面是真的會執行的指令。不這樣做的話，2 和 return 會被當成程式名稱，真正執行的指令就沒人看。
     """
-    head, moved, rest = [], [], tokens
+    head, moved, rest = [], [], [] if READING["as_written"] else tokens
     while rest:
         number = rest[0].isdigit() and is_redirect("".join(rest[1:2]))                # 2> 的 2
         if number or is_redirect(rest[0]):
@@ -883,9 +896,8 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope) -> int:
         return OK
     level = read_command(cmd, shell, cwd, scope)
     if scope.moved:                          # 整理過的和照原樣讀的都看，取比較嚴的：整理只會變嚴，不會變鬆
-        scope.as_written = True
-        level = max(level, read_command(cmd, shell, cwd, scope))
-        scope.as_written = scope.moved = False
+        with as_written():
+            level = max(level, read_command(cmd, shell, cwd, scope))
     asks = old_asks(cmd, shell, cwd, scope)
     carries = scope.carries or (scope.guards_gates() and RUNS_INSIDE[shell == "PowerShell"].search(cmd))
     return max(level, ASK) if asks or carries else level
@@ -930,9 +942,8 @@ def read_command(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) 
         if not scope.mention.search(norm(cmd)):
             return OK
         return BLOCK if WRITE_WORDS.search(cmd) else ASK
-    if not scope.as_written:
-        written, pieces = pieces, [(sign, program_first(part, powershell)) for sign, part in pieces]
-        scope.moved = scope.moved or pieces != written
+    written, pieces = pieces, [(sign, program_first(part, powershell)) for sign, part in pieces]
+    scope.moved = scope.moved or pieces != written
     known = simple_variables([part for _, part in pieces if part])
     # spots：現在可能在哪些資料夾（cd 可能失敗、也可能只在括號或管線裡有效，不確定就兩邊都看）
     spots, lost, level, outer, made, backup = [cwd], False, OK, [], set(), []

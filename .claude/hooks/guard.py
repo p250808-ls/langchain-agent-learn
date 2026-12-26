@@ -50,6 +50,7 @@ from shared import (
     SHELLS,
     BadRecord,
     Scope,
+    as_written,
     command_part,
     covers,
     expand_known,
@@ -525,6 +526,12 @@ def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: se
     return Answer("ask", text + answer.detail, answer.promise, extra=extra)
 
 
+def noticed_as_written(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str]) -> bool:
+    """還原關卡那一輪：照原本的順序讀，也看得出要問人嗎？看不出來的照樣擋下，不可以因為現在看懂了就變成問人。"""
+    with as_written():
+        return merges_pr(cmd, shell) or decide_parts(cmd, shell, cwd, project, protected, True).level is not None
+
+
 def decide_parts(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
     lock = lock_command(cmd, shell, cwd, project)
     if lock:
@@ -885,7 +892,11 @@ def before(event: dict, project: Path) -> dict | None:
     if status.problem and changes and not restoring:
         return pre("deny", "修改先停下來。" + warn(project, status))
     answer = decide(event, project, set(status.now), restoring)
-    if status.problem and changes and (answer.level is None or answer.extra):
+    other = answer.level is None or answer.extra             # 和規格、關卡無關，也不是本來就要問人的動作
+    if status.problem and shell and answer.level == "ask" and not answer.promise and not other:
+        folder = Path(data.get("cwd") or event.get("cwd") or project)
+        other = not noticed_as_written(data.get("command", ""), shell, folder, project, set(status.now))
+    if status.problem and changes and other:
         return pre("deny", "這一輪只開放把規格和關卡改回來，其他修改先停著。" + status.problem)
     if answer.level == "ask" and answer.promise:
         if event.get("permission_mode") in ("bypassPermissions", "dontAsk"):
