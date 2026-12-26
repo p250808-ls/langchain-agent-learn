@@ -129,6 +129,8 @@ class Scope:
     restoring: bool = False
     carries: bool = False                    # 有沒有夾帶執行別的指令
     sender: bool = False                     # AI 想替使用者送出關鍵字，或用指令另開一個 Claude 對話
+    as_written: bool = False                 # 照原本的順序讀，不整理程式名稱前面的轉向和 return
+    moved: bool = False                      # 有沒有整理過
 
     def guards_gates(self) -> bool:
         return self.looks(".claude/hooks/x")
@@ -271,6 +273,33 @@ def segments(text: str) -> list[list[str]] | None:
     return None if pieces is None else [part for _, part in pieces if part]
 
 
+def is_redirect(token: str) -> bool:
+    return token in REDIRECTS or token == ">&" or (token != "" and set(token) <= set("<>&"))
+
+
+def program_first(tokens: list[str], powershell: bool) -> list[str]:
+    """寫在程式名稱前面的轉向（2>/dev/null git push）搬到最後面；PowerShell 的 return 拿掉。
+
+    PowerShell 的 return 後面是真的會執行的指令。不這樣做的話，2 和 return 會被當成程式名稱，真正執行的指令就沒人看。
+    """
+    head, moved, rest = [], [], tokens
+    while rest:
+        number = rest[0].isdigit() and is_redirect("".join(rest[1:2]))                # 2> 的 2
+        if number or is_redirect(rest[0]):
+            # 沒寫數字的補上：不然搬到後面會把前一個字（gh pr merge 3 的 3）當成轉向的數字
+            moved += rest[:3] if number else ["0" if rest[0][0] == "<" else "1", *rest[:2]]
+            rest = rest[2 + number:]
+        elif powershell and rest[0].lower() == "return" and len(rest) > 1:
+            rest = rest[1:]
+        elif rest[0] == "timeout" and len(rest) > 2:
+            head, rest = head + rest[:2], rest[2:]
+        elif command_part(rest[:1]):         # 不是環境變數，也不是骨架字：這就是程式名稱
+            break
+        else:
+            head, rest = [*head, rest[0]], rest[1:]
+    return head + rest + moved if rest else tokens
+
+
 def split(text: str) -> list[tuple[str, list[str]]] | None:
     """同上，另外留著每一段前面的符號（看得出括號和 &&）；最後一個是結尾的符號和空的一段。"""
     lexer = shlex.shlex(mask(text), posix=True, punctuation_chars=True)
@@ -302,7 +331,7 @@ def redirects(tokens: list[str]) -> tuple[list[str], list[str], list[str]]:
     args, outs, ins, i = [], [], [], 0
     while i < len(tokens):
         token, nxt = tokens[i], tokens[i + 1] if i + 1 < len(tokens) else ""
-        if token in REDIRECTS or token == ">&" or (token and set(token) <= set("<>&")):
+        if is_redirect(token):
             if args and args[-1].isdigit() and len(args) > 1:            # 2> 的 2
                 args.pop()
             if token.startswith("<") and token != "<>":
@@ -853,6 +882,10 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope) -> int:
     if only_looks(cmd, shell):
         return OK
     level = read_command(cmd, shell, cwd, scope)
+    if scope.moved:                          # 整理過的和照原樣讀的都看，取比較嚴的：整理只會變嚴，不會變鬆
+        scope.as_written = True
+        level = max(level, read_command(cmd, shell, cwd, scope))
+        scope.as_written = scope.moved = False
     asks = old_asks(cmd, shell, cwd, scope)
     carries = scope.carries or (scope.guards_gates() and RUNS_INSIDE[shell == "PowerShell"].search(cmd))
     return max(level, ASK) if asks or carries else level
@@ -897,6 +930,9 @@ def read_command(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) 
         if not scope.mention.search(norm(cmd)):
             return OK
         return BLOCK if WRITE_WORDS.search(cmd) else ASK
+    if not scope.as_written:
+        written, pieces = pieces, [(sign, program_first(part, powershell)) for sign, part in pieces]
+        scope.moved = scope.moved or pieces != written
     known = simple_variables([part for _, part in pieces if part])
     # spots：現在可能在哪些資料夾（cd 可能失敗、也可能只在括號或管線裡有效，不確定就兩邊都看）
     spots, lost, level, outer, made, backup = [cwd], False, OK, [], set(), []

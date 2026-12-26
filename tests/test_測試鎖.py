@@ -331,3 +331,21 @@ def test_解鎖以後_只改寫出的檔案_照常放行(project, command):
     project.say("#解鎖測試 tests/test_a.py")
     answer, reason = project.bash(command)
     assert answer == "放行", reason
+
+
+# ---- 轉向寫在最前面、PowerShell 的 return 後面接指令：和直接寫那個指令一樣 ----
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "2>/dev/null rm tests/test_a.py"), ("Bash", ">/dev/null 2>&1 rm tests/test_a.py"),
+    ("Bash", "X=1 2>/dev/null rm tests/test_a.py"), ("PowerShell", "return Remove-Item tests/test_a.py"),
+    ("PowerShell", "if ($x) { return Remove-Item tests/test_a.py }"),
+])
+def test_沒解鎖_前面多了轉向或_return_刪除測試檔照樣擋下(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer == "擋下", reason
+
+
+@pytest.mark.parametrize("command", ["2>/dev/null cat tests/test_a.py", "2>/dev/null git diff tests/test_a.py"])
+def test_沒解鎖_轉向寫在最前面的純查看_照常放行(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason

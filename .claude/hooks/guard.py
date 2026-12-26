@@ -61,6 +61,7 @@ from shared import (
     only_looks,
     pre,
     program,
+    program_first,
     redirects,
     relative,
     save_record,
@@ -245,7 +246,7 @@ def reads_secret(cmd: str, shell: str, depth: int = 0) -> bool:
     if parts is None or depth > 3:           # 切不開：有這些字就問
         return bool(SECRET_TEXT.search(cmd) or SECRET_VAR.search(cmd))
     inside = substitutions(text) + [s for body, runs in bodies if runs for s in substitutions(body)]
-    for part in parts:
+    for part in [*parts, *[program_first(part, powershell) for part in parts]]:         # 照原樣讀的也要看
         args, _, ins = redirects(command_part(part))
         args = args[2:] if powershell and args[1:2] == ["="] else args
         if any(SECRET_FILE.search("/" + i) for i in ins) or (args and part_reads_secret(args)):
@@ -344,7 +345,7 @@ def names(hits: list[str]) -> str:
 def merges_pr(cmd: str, shell: str) -> bool:
     text = flatten(cmd, shell == "PowerShell")[0]
     for part in segments(text) or [text.split()]:
-        part = command_part(part)
+        part = command_part(program_first(part, shell == "PowerShell"))
         if part and program(part[0]) == "gh" and (part[1:3] == ["pr", "merge"] or (
                 part[1:2] == ["api"] and any(re.search(r"/pulls/\d+/merge$|/merges$", t) for t in part))):
             return True

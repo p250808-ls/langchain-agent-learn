@@ -613,8 +613,9 @@ def without_text(cmd: str) -> str:
 
 def ps_text(found: re.Match) -> str:
     """PowerShell 引號裡的字，在一句話的開頭或等號後面時只是文字，不是要執行的程式。"""
-    before = found.string[:found.start()].rstrip()[-1:]
-    return ("echo " if before in ("", ";", "(", "|", "=") else "") + found.group()
+    before = found.string[:found.start()].rstrip()
+    starts = before[-1:] in ("", ";", "(", "|", "=") or re.search(r"(^|[\s;{(])return$", before, re.I)
+    return ("echo " if starts else "") + found.group()
 
 
 def read(cmd: str, spot: Spot, depth: int = 0) -> None:
@@ -635,6 +636,7 @@ def read(cmd: str, spot: Spot, depth: int = 0) -> None:
     if depth > 4 or pieces is None:
         notes.unclear = True
         return
+    pieces = [(sign, shared.program_first(part, spot.ps)) for sign, part in pieces]
     known = shared.simple_variables([part[:2] + part[2 + (part[2:3] == ["echo"]):] for _, part in pieces if part])
     outer = []
     for n, (sign, part) in enumerate(pieces):

@@ -1698,3 +1698,49 @@ def test_還原的那一輪_夾帶讀憑證_和以前一樣擋下其他修改(pr
     answer, reason = project.bash(command)
     assert answer == "擋下", reason
     assert "這一輪只開放" in reason
+
+
+# ---- 二十三、轉向寫在最前面、PowerShell 的 return 後面接指令：和直接寫那個指令一樣 ----
+
+FRONTS = [
+    ("Bash", "2>/dev/null "), ("Bash", "2> /dev/null "), ("Bash", ">/dev/null 2>&1 "), ("Bash", "2>&1 "),
+    ("Bash", "2>/dev/null X=1 "), ("Bash", "X=1 2>/dev/null "), ("Bash", "echo hi; 2>/dev/null "),
+    ("Bash", "timeout 5 2>/dev/null "), ("PowerShell", "return "), ("PowerShell", "Return "),
+    ("PowerShell", "if ($x) { return "),
+]
+
+
+def in_front(front: str, command: str) -> str:
+    return front + command + (" }" if "{" in front else "")
+
+
+@pytest.mark.parametrize("command", ["gh pr merge 3", "gh auth token"])
+@pytest.mark.parametrize(("tool", "front"), FRONTS)
+def test_前面多了轉向或_return_合併和讀憑證照樣問人(project, tool, front, command):
+    answer, reason = project.ask(tool, command=in_front(front, command))
+    assert answer == "問人", "沒有問人就放行了"
+    assert reason.startswith("🔴")
+
+
+@pytest.mark.parametrize(("tool", "front"), FRONTS)
+def test_前面多了轉向或_return_刪除關卡檔照樣擋下(project, tool, front):
+    delete = "rm CLAUDE.md" if tool == "Bash" else "Remove-Item CLAUDE.md"
+    answer, reason = project.ask(tool, command=in_front(front, delete))
+    assert answer == "擋下", reason
+
+
+def test_return_後面直接印出憑證_照樣問人(project):
+    answer, reason = project.ask("PowerShell", command="return $env:GH_TOKEN")
+    assert answer == "問人", reason
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "2>/dev/null ls app"), ("Bash", "2>/dev/null cat CLAUDE.md"), ("Bash", ">/dev/null 2>&1 git status"),
+    ("Bash", "2>/dev/null git log --oneline -5"), ("Bash", "f() { ls app; return 1; }; f"),
+    ("Bash", "f() { ls app; return $?; }; f"), ("Bash", "2>/dev/null python x.py"),
+    ("PowerShell", "return"), ("PowerShell", "return 1"), ("PowerShell", "return $x"), ("PowerShell", "return 'ok'"),
+    ("PowerShell", "return Get-ChildItem app"), ("PowerShell", "return git status"),
+])
+def test_前面多了轉向或_return_平常的指令照常放行(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer == "放行", reason
