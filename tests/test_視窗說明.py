@@ -526,3 +526,31 @@ def test_紀錄的檔名藏在變數裡_和以前一樣擋下(guard, root, tool,
     (root / ".claude/test-lock/unlock-1.diff").write_text("x", encoding="utf-8")
     answer, reason = judge(guard, root, command, tool)
     assert answer == "擋下", reason
+
+
+# ---- 九、轉向寫在最前面、PowerShell 的 return 後面接指令：說明和直接寫那個指令一樣 ----
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("git push", "🔴推送 目前的分支（遠端）"), ("git push -f origin main", "🔴強制推送 main（遠端）"),
+    ("gh pr merge 3", "🔴合併 PR 3（GitHub）"),
+    ("gh auth token", "🔴會讀出你的登入憑證｜問你是因為：拿到的人可以用你的身分做事"),
+    ("git branch -D x", "🔴刪除 分支 x（專案）"), ("rm app/a.py", "🔴刪除 a.py（專案）"),
+])
+@pytest.mark.parametrize(("tool", "front"), [
+    ("Bash", "2>/dev/null "), ("Bash", ">/dev/null 2>&1 "), ("Bash", "2>&1 "), ("Bash", "X=1 2>/dev/null "),
+    ("PowerShell", "return "), ("PowerShell", "Return "),
+])
+def test_前面多了轉向或_return_危險的動作照樣是紅色(guard, root, tool, front, command, expected):
+    assert what(guard, root, front + command, tool) == expected
+
+
+def test_轉向寫在最前面_寫入的檔案也要說出來(guard, root):
+    assert what(guard, root, "2>CLAUDE.md git push") == "🔴推送 目前的分支（遠端）；寫入 CLAUDE.md（專案的關卡）"
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "2>/dev/null ls app"), ("Bash", "2>/dev/null git status"), ("PowerShell", "return Get-ChildItem app"),
+    ("PowerShell", "return 'ok'"), ("PowerShell", "return 1"), ("PowerShell", "return $x"), ("PowerShell", "return"),
+])
+def test_前面多了轉向或_return_平常的查詢還是黃色(guard, root, tool, command):
+    assert what(guard, root, command, tool).startswith("🟡")
