@@ -4,7 +4,7 @@
 沒寫檔名，就每個檔案都要問人。
 
 Claude Code 在三個時間點呼叫這個檔案（事件從標準輸入送進來）：
-  PreToolUse        AI 要改檔案、執行指令之前：沒解鎖就擋下改 tests/ 的動作
+  PreToolUse        AI 要改檔案、執行指令之前：沒解鎖就擋下改 tests/ 的動作；看不出會不會改到的指令，一律問人
   UserPromptSubmit  使用者送出訊息時：開頭是「#解鎖測試」就解鎖這一輪；另外檢查「一律允許」執行腳本的規則
   Stop              這一輪結束時：比對 tests/。有解鎖就鎖回、存下 diff；沒解鎖卻被改了就提醒
 
@@ -25,8 +25,6 @@ from pathlib import Path
 import shared
 
 KEYWORD = shared.UNLOCK_TESTS
-# 指令裡提到 tests 資料夾（tests/x、tests\x，或單獨的 tests）
-MENTION = re.compile(r"(^|[^\w.-])tests([/\\]|\s|$|[\"'])")
 # 「一律允許」的規則裡執行的是一個腳本檔：腳本內容可以隨時被改掉，執行時卻不會再問人
 SCRIPT = re.compile(r"\.(py|js|mjs|cjs|ts|sh|bash|ps1|bat|cmd|rb|pl)\b", re.I)
 
@@ -84,31 +82,34 @@ def answer(level: str, reason: str) -> None:
 
 # ---- 事前 ----
 
-def touched(event: dict, project: Path) -> list[str] | None:
-    """這個動作會改到 tests/ 底下的哪些檔案；None 代表不會。看不出是哪一個時是空的清單。"""
+def touched(event: dict, project: Path) -> tuple[int, list[str]]:
+    """這個動作會不會改到 tests/（放行、問人、擋下），和可能改到的檔案。看不出是哪一個時是空的清單。"""
     tool, data = event.get("tool_name", ""), event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or project)
-    scope = shared.Scope(project, set(tests_now(project)), lambda p: p.lower().startswith("tests/"), MENTION)
+    scope = shared.tests_scope(project)
     if tool in shared.EDIT_TOOLS:
         path = data.get("file_path") or data.get("notebook_path") or ""
         rel = shared.relative(shared.to_path(path, cwd).resolve(), project.resolve()) if path else None
-        return [rel] if rel is not None and scope.looks(rel) else None
+        return (shared.BLOCK, [rel]) if rel is not None and scope.looks(rel) else (shared.OK, [])
     shell = shared.shell_of(tool)
     if shell is None:
-        return None
-    cmd = data.get("command", "")
-    if shared.judge_text(cmd, shell, Path(data.get("cwd") or cwd), scope) != shared.BLOCK:
-        return None                          # 不認得的程式先放行：這一輪結束時會比對內容
-    return list(dict.fromkeys(scope.hits))
+        return shared.OK, []
+    level = shared.judge_text(data.get("command", ""), shell, Path(data.get("cwd") or cwd), scope)
+    return level, list(dict.fromkeys(scope.hits)) + ["還有看不出是哪一個的檔案"] * scope.unsure
 
 
 def before_tool(event: dict, project: Path) -> None:
-    files = touched(event, project)
-    if files is None:
+    level, files = touched(event, project)
+    if level < shared.ASK:
         return
     allowed = unlocked_files(project)
     names = "、".join(files[:10]) or "看不出是哪一個檔案"
-    if allowed is None:
+    if level == shared.ASK:                  # 解鎖時也一樣問：看不出會改哪些檔案，就不能算在解鎖的範圍裡
+        answer("ask", f"AI 想執行的指令可能會改到測試（tests/）：{names}。\n"
+                      f"指令：{event['tool_input']['command'][:700]}\n"
+                      "看不出來會不會改到，指令同時提到規格或關卡的話，也可能改到它們。請確認 AI 的理由再同意；"
+                      "真的改到了，這一輪結束時會提醒你。")
+    elif allowed is None:
         answer("deny", f"這個動作會改到 tests/（{names}）。tests/ 已經鎖住。"
                        f"要改的話，請使用者在訊息開頭打「{KEYWORD} 檔名」解鎖這一輪。")
     elif not files or not {f.lower() for f in files} <= allowed:

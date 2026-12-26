@@ -1509,6 +1509,21 @@ def test_規則檔寫明查看檔案優先用讀檔工具():
         assert words in text
 
 
+# ---- 二十八、守門員和測試鎖同時要問：只會跳一個視窗，守門員的說明也要提到測試 ----
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("python x.py CLAUDE.md tests/test_a.py", True),
+    ("git reset --hard", True),
+    ("python x.py CLAUDE.md", False),
+    ("git commit --no-verify -m x", False),
+])
+def test_守門員的視窗寫明可能會改到測試(project, command, expected):
+    project.write("tests/test_a.py", "x = 1\n")
+    answer, reason = project.bash(command)
+    assert answer == "問人", reason
+    assert ("可能會改到測試" in reason) == expected
+
+
 SPLIT = "<pasted_content></pasted_content>"
 
 

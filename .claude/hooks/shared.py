@@ -125,6 +125,7 @@ class Scope:
     mention: re.Pattern
     hits: list[str] = field(default_factory=list)
     whole: bool = False                      # 有沒有「一次改掉整個資料夾」的 git 指令
+    unsure: bool = False                     # 除了 hits，有沒有看不出來的檔案或動作（變數、不認得的程式）
     restoring: bool = False
     sender: bool = False                     # AI 想替使用者送出關鍵字，或用指令另開一個 Claude 對話
 
@@ -428,6 +429,7 @@ def touch(word: str, cwd: Path, scope: Scope) -> int:
         start = to_path(prefix.rsplit("/", 1)[0], cwd) if "/" in prefix else None
         if start is not None and outside(start, scope.project):
             return OK
+        scope.unsure = True
         folder = relative(start, scope.project) if start is not None else None
         near = [p for p in scope.files if folder is not None and posix_parent(p).lower() == folder.lower()]
         scope.hits += near
@@ -698,7 +700,7 @@ def judge_program(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: l
     data = [bodies[int(i[3:])][0] for i in ins if re.fullmatch(r"@內文\d+", i)]
     if view_part([name, *rest]):
         return OK
-    if must_match(args) and not outside(cwd, scope.project):
+    if scope.guards_gates() and must_match(args) and not outside(cwd, scope.project):
         return max(ASK, judge_known(args, cwd, scope, bodies, ins, data))
     return judge_known(args, cwd, scope, bodies, ins, data)
 
@@ -764,7 +766,10 @@ def judge_known(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: lis
         level = judge_program(inner, cwd, scope, bodies, [])
         changes = inner and (program(inner[0]) in WRITERS | COPIERS | {"sed", "perl"} | SHELLS)
         reads = inner and program(inner[0]) in ("sed", "perl") and not in_place(program(inner[0]), inner[1:])
-        return max(level, LOOSE) if changes and not reads else level
+        if not changes or reads:
+            return level
+        scope.unsure = True                  # 除了寫出來的，還有接過來的檔名
+        return max(level, LOOSE)
     if name in WRITERS:
         return written(rest, cwd, scope)
     if name in COPIERS:
@@ -882,7 +887,7 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
         for here in spots:
             now = max([now, *[touch(o, here, scope) for o in outs], judge_program(args, here, scope, bodies, ins)])
         given = {w.split("=", 1)[0] for w in part[:len(part) - len(command_part(part))] if "=" in w}
-        if args and given - QUIET_SETTINGS and (program(args[0]) == "git" or must_match(args)):
+        if scope.guards_gates() and args and given - QUIET_SETTINGS and (program(args[0]) == "git" or must_match(args)):
             now = max(now, ASK)              # 前面放環境變數：可能指定要執行的程式（GIT_PAGER、PYTEST_ADDOPTS）
         # 不在名單上、會寫檔，或舊守門員不認得的查看指令：它的每個字都看看是不是要保護的檔案
         if args and (outs or program(args[0]) in ("sort", "gh", "find") or git_parts(args)[0] in OLD_UNSURE
@@ -893,7 +898,7 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
                     now = max(now, ASK)
         if lost and now == OK and (outs or (args and program(args[0]) in WRITERS | COPIERS)):
             now = LOOSE                      # 不知道現在在哪個資料夾
-        level = max(level, now)
+        level, scope.unsure = max(level, now), scope.unsure or now in (LOOSE, ASK)
         if args and program(args[0]) in ("mkdir", "md"):
             made |= {to_path(expand_known(a, here), here) for a in args[1:] for here in spots}
         if len(args) > 1 and program(args[0]) in ("cd", "pushd", "set-location", "sl"):
@@ -1126,6 +1131,18 @@ def only_looks(cmd: str, shell: str) -> bool:
     # 換了資料夾，python tools/… 就不一定是這個專案的程式
     moved = any(p[0].lower() in ("cd", "set-location") for p in parts)
     return not (moved and any({"python", "pytest"} & set(p) for p in parts))
+
+
+# ---- 測試（tests/）：守門員和測試鎖都用這一份 ----
+
+# 指令裡提到 tests 資料夾（tests/x、tests\x，或單獨的 tests）
+TESTS = re.compile(r"(^|[^\w.-])tests([/\\]|\s|$|[\"'])")
+
+
+def tests_scope(project: Path) -> Scope:
+    files = {p.relative_to(project).as_posix() for p in (project / "tests").rglob("*")
+             if p.is_file() and "__pycache__" not in p.parts}
+    return Scope(project, files, lambda p: p.lower().startswith("tests/"), TESTS)
 
 
 # ---- 能改檔案、能執行指令的工具 ----

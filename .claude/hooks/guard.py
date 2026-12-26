@@ -66,6 +66,7 @@ from shared import (
     segments,
     shell_of,
     tell,
+    tests_scope,
     to_path,
 )
 
@@ -378,6 +379,8 @@ class Answer:
 def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
     """先看有沒有該擋的，再看是不是合併 PR：同一個指令裡夾帶改關卡，不可以只問要不要合併。"""
     answer = decide_parts(cmd, shell, cwd, project, protected, restoring)
+    if answer.level == "ask" and judge_text(cmd, shell, cwd, tests_scope(project)) >= ASK:
+        answer.reason += "\n這個指令也可能會改到測試（tests/）。"     # 兩邊都問時只跳一個視窗，不確定顯示哪一邊的說明
     if answer.level == "deny" or not merges_pr(cmd, shell):
         return answer
     shown = cmd if len(cmd) <= 1500 else cmd[:700] + "\n……中間省略……\n" + cmd[-700:]

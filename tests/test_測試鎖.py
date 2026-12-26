@@ -134,21 +134,21 @@ def test_沒解鎖_其他能執行指令的工具也擋下(project, tool):
     assert project.ask(tool, command="echo x > tests/test_a.py")[0] == "擋下"
 
 
-# ---- 唯讀的查詢不可以誤擋 ----
+# ---- 唯讀的查詢不可以誤擋（標「問人」的：提到 tests/，但不在純查看名單上）----
 
-@pytest.mark.parametrize("command", [
-    "grep -rn 'write_text' tests/",
-    "grep -n 'rm ' tests/test_a.py",
-    "cp tests/test_a.py copy.py",
-    "cat tests/test_a.py > copy.txt",
-    "python - <<'EOF'\nimport json\nfor x in open('log.jsonl'):\n    if 'tests/web' in x and len(x) > 5:\n"
-    "        print(x.replace('a', 'b'), 'write copy rm')\nEOF",
-    "git commit -q -F - <<'EOF'\n新增 tests/test_a.py，不再 rm 檔案\n\nBy: x <noreply@anthropic.com>\nEOF",
-    "rm copy.txt; uv run --group dev pytest tests/test_a.py",
+@pytest.mark.parametrize(("command", "expected"), [
+    ("grep -rn 'write_text' tests/", "放行"),
+    ("grep -n 'rm ' tests/test_a.py", "放行"),
+    ("cp tests/test_a.py copy.py", "問人"),
+    ("cat tests/test_a.py > copy.txt", "問人"),
+    ("python - <<'EOF'\nimport json\nfor x in open('log.jsonl'):\n    if 'tests/web' in x and len(x) > 5:\n"
+     "        print(x.replace('a', 'b'), 'write copy rm')\nEOF", "問人"),
+    ("git commit -q -F - <<'EOF'\n新增 tests/test_a.py，不再 rm 檔案\n\nBy: x <noreply@anthropic.com>\nEOF", "放行"),
+    ("rm copy.txt; uv run --group dev pytest tests/test_a.py", "問人"),
 ])
-def test_沒解鎖_唯讀查詢不可以誤擋(project, command):
+def test_沒解鎖_唯讀查詢不可以誤擋(project, command, expected):
     answer, reason = project.bash(command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 def test_測試鎖看不懂動作_不可以放行(project):
@@ -193,3 +193,73 @@ def test_連續寫出的檔案_都會解鎖(project, prompt):
 def test_沒解鎖_審查員找到的改檔寫法也要擋下(project, command):
     answer, reason = project.bash(command)
     assert answer == "擋下", reason
+
+
+# ---- 提到 tests/，又看不出會不會改到：至少要問人 ----
+
+UNSURE = [("Bash", command) for command in (
+    # 把測試檔交給別的程式
+    "python x.py tests/test_a.py", "./x.sh tests/test_a.py", "sometool tests", "bash x.sh tests/test_a.py",
+    "python x.py $PWD/tests/test_a.py", "F=tests/test_a.py; python x.py $F", "cd tests && ./x.sh test_a.py",
+    "find tests -name '*.py' -exec ./x.sh {} +", "T=tests/test_a.py sometool",
+    # 查看以後寫檔、接到別的程式、放到背景
+    "cat tests/test_a.py | sh", "cat tests/test_a.py &", "cat tests/test_a.py; python x.py",
+    "mkdir -p x && cp tests/test_a.py x/", "cat > x.py <<'EOF'\np = 'tests/test_a.py'\nEOF\npython x.py",
+    # 名單外的選項、換一個程式
+    "pytest -p evil tests/test_a.py", "PYTEST_ADDOPTS='-p evil' pytest tests/test_a.py",
+    "uv run --with evil pytest tests/test_a.py", "git -c core.pager='rm x' log tests/test_a.py",
+    "git worktree add x && git rebase main tests", "git stash", "git reset --hard",
+)] + [("PowerShell", command) for command in (
+    "python x.py tests/test_a.py", "Get-Content tests/test_a.py | % { rm x }", "Get-Item tests/test_a.py | % Delete",
+    "$x = Get-Content tests/test_a.py", "Get-Content tests\\test_a.py > x",
+)]
+
+
+@pytest.mark.parametrize(("tool", "command"), UNSURE)
+def test_沒解鎖_看不出會不會改到測試_至少要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert answer == "擋下" or "可能會改到測試" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "cat tests/test_a.py", "ls tests | head -5", "git diff tests/test_a.py", "git add tests/test_a.py",
+    "uv run --group dev pytest tests/test_a.py", "uv run --group dev ruff check tests",
+    "python x.py", "git commit --no-verify -m x",         # 沒有提到 tests/：測試鎖不管，由守門員和事後比對負責
+])
+def test_沒解鎖_純查看和固定檢查_照常放行(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+# ---- 解鎖以後：看不出還會改到哪些檔案，就不算在解鎖的範圍裡 ----
+
+@pytest.mark.parametrize("command", [
+    "rm tests/test_a.py $X",
+    "sed -i s/x/y/ tests/test_a.py \"$F\"",
+    "sed -i s/x/y/ tests/test_a.py $(cat list.txt)",
+    "sed -i s/x/y/ tests/test_a.py; rm $F",
+    "cp a.py tests/test_a.py; cp a.py $D/test_b.py",
+    "echo x > tests/test_a.py; echo x > $F",
+    "sed -i s/x/y/ tests/test_a.py; python x.py tests/test_b.py",
+    "sed -i s/x/y/ tests/test_a.py; python x.py tests/test_a.py",
+    "cat list.txt | xargs rm tests/test_a.py",
+    "cat --zz tests/test_a.py; rm $F",
+    "python x.py tests/test_a.py",
+    "python x.py tests/test_b.py",
+])
+def test_解鎖以後_看不出還會改到哪個檔案_要問人(project, command):
+    project.say("#解鎖測試 tests/test_a.py")
+    answer, reason = project.bash(command)
+    assert answer == "問人", "沒有問人就放行了"
+    assert reason
+
+
+@pytest.mark.parametrize("command", [
+    "sed -i s/x/y/ tests/test_a.py", "cp a.py tests/test_a.py", "F=tests/test_a.py; sed -i s/x/y/ $F",
+    "sed -i s/x/y/ tests/test_a.py && uv run --group dev pytest tests/test_a.py", "cat tests/test_b.py",
+])
+def test_解鎖以後_只改寫出的檔案_照常放行(project, command):
+    project.say("#解鎖測試 tests/test_a.py")
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
