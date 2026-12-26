@@ -232,6 +232,38 @@ def test_沒解鎖_純查看和固定檢查_照常放行(project, command):
     assert answer == "放行", reason
 
 
+# ---- 第 3 次資安審查：測試鎖的理解和 Bash、PowerShell 實際執行的不一樣 ----
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "printf -v 'a[$(rm tests/test_a.py)]' x"), ("Bash", "printf -v 'a[$(./x.sh tests/x)]' x"),
+    ("Bash", "find tests -type f \"\\\n-exec\" rm '{}' +"), ("Bash", "find tests -type f \"\\\n-delete\""),
+    ("Bash", "git diff \"\\\n--output=tests/test_a.py\""), ("Bash", "echo hi \\\r\nrm tests/test_a.py"),
+    ("Bash", "cp x.py tests/test_{a..a}.py"), ("Bash", "python -c \"import os;os.remove('tests/test_'+'a.py')\""),
+    ("PowerShell", "Get-Content \"x\\$(Remove-Item tests/test_a.py)\""),
+    ("PowerShell", "git diff HEAD\u00a0--output=tests/test_a.py"),
+    ("PowerShell", "git diff HEAD\u3000--output=tests/test_a.py"),
+])
+def test_沒解鎖_第_3_次資安審查的寫法_至少要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert reason
+
+
+# ---- 底線：main 舊版會擋下的，新版至少要問人 ----
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "rm tests/test_a.py"), ("Bash", "echo x > tests/new.py"), ("Bash", "sed -i s/a/b/ tests/test_a.py"),
+    ("Bash", "git checkout main -- tests"), ("Bash", "git stash; ls tests"), ("Bash", "touch x; cat tests/test_a.py"),
+    ("Bash", "python - <<'EOF'\nopen('tests/test_a.py', 'w')\nEOF"), ("Bash", "ls tests && X.replace(1)"),
+    ("PowerShell", "Set-Content tests/test_a.py x"), ("PowerShell", "del tests\\test_a.py"),
+    ("PowerShell", "New-Item x; Get-Content tests/test_a.py"),
+])
+def test_舊版會擋下的_新版至少要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert reason
+
+
 # ---- 解鎖以後：看不出還會改到哪些檔案，就不算在解鎖的範圍裡 ----
 
 @pytest.mark.parametrize("command", [

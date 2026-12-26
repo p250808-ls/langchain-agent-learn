@@ -127,6 +127,7 @@ class Scope:
     whole: bool = False                      # 有沒有「一次改掉整個資料夾」的 git 指令
     unsure: bool = False                     # 除了 hits，有沒有看不出來的檔案或動作（變數、不認得的程式）
     restoring: bool = False
+    carries: bool = False                    # 有沒有夾帶執行別的指令
     sender: bool = False                     # AI 想替使用者送出關鍵字，或用指令另開一個 Claude 對話
 
     def guards_gates(self) -> bool:
@@ -418,7 +419,7 @@ def touch(word: str, cwd: Path, scope: Scope) -> int:
     """改這個路徑，會不會動到要保護的檔案？"""
     if not word or word.lower() in NOWHERE:
         return OK
-    word = expand_known(word, cwd)
+    word = re.sub(r"\{(\w)\.\.(\w)\}", r"[\1-\2]", expand_known(word, cwd))     # {a..c} 就是 a、b、c
     choices = re.search(r"(?<!\$)\{([^{}]*,[^{}]*)\}", word)
     if choices:                              # {a,b}.md 就是 a.md 和 b.md
         return max(touch(word[:choices.start()] + one + word[choices.end():], cwd, scope)
@@ -740,10 +741,10 @@ def judge_known(args: list[str], cwd: Path, scope: Scope, bodies: list, ins: lis
             at = -1
         if at is not None:
             inner = " ".join(rest[at + 1:]) if name not in ("bash", "sh", "zsh", "dash") else "".join(rest[at + 1:][:1])
-            return judge_text(inner, "PowerShell" if name in ("pwsh", "powershell", "iex", "invoke-expression")
+            return read_command(inner, "PowerShell" if name in ("pwsh", "powershell", "iex", "invoke-expression")
                               else "Bash", cwd, scope)
         if data:
-            return max(judge_text(d, "Bash", cwd, scope) for d in data)
+            return max(read_command(d, "Bash", cwd, scope) for d in data)
         return another_claude(args, scope) if any(not a.startswith("-") for a in rest) else LOOSE
     if INTERPRETER.match(name):
         return judge_interpreter(name, rest, cwd, scope, bodies, ins, data)
@@ -847,10 +848,46 @@ def fill(word: str, known: dict[str, str]) -> str:
     return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: known.get(m.group(1) or m.group(2), m.group(0)), word)
 
 
-def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) -> int:
-    """整個指令：每一段都看，回傳最嚴重的那一段。"""
+def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope) -> int:
+    """完整符合純查看名單才放行；其他的，舊版會問、或夾帶執行別的指令，至少問人。"""
     if only_looks(cmd, shell):
         return OK
+    level = read_command(cmd, shell, cwd, scope)
+    asks = old_asks(cmd, shell, cwd, scope)
+    carries = scope.carries or (scope.guards_gates() and RUNS_INSIDE[shell == "PowerShell"].search(cmd))
+    return max(level, ASK) if asks or carries else level
+
+
+# 夾帶執行別的指令的寫法（守門員才看）：括號裡的指令、把字串當指令、在別的程式裡叫程式
+CARRIERS = {"eval", "source", ".", "trap", "alias", "xargs", "parallel", "iex", "invoke-expression", "icm",
+            "invoke-command", "start-process", "saps", "start-job"}
+LAUNCHERS = {"uv", "uvx", "npx", "bunx", "env", "command", "builtin", "nohup", "nice", "sudo", "winpty", "stdbuf"}
+RUNS_INSIDE = {False: re.compile(r"\$\(|`|[<>]\("), True: re.compile(r"\$\(|&\s*[$({]|scriptblock|::start\(", re.I)}
+CODE_RUNS = re.compile(r"\bsystem\s*\(|subprocess|popen|child_process|\b(exec|eval|spawn)\w*\s*\(|\|\s*getline")
+
+
+def carries_command(args: list[str], fed: list[str], piped: bool, powershell: bool) -> bool:
+    """這一段會不會執行夾帶的別的指令。fed：用 < 或 << 餵進來的內容；piped：前一段用 | 接過來。"""
+    name, rest = program(args[0]), args[1:]
+    if name in LAUNCHERS:                    # uv run bash -c …、env eval …：看後面每一個字是不是夾帶的程式
+        return any(carries_command(rest[i:], fed, piped, powershell) for i, a in enumerate(rest) if a not in (".", ""))
+    if name == "find":
+        return any(a.startswith(("-exec", "-ok")) for a in rest)
+    if name == "printf":
+        return any(a.startswith("-") for a in rest)
+    if name in SHELLS:
+        return bool(fed) or piped or any(re.match(r"^(-[a-z]*c|-command|-e\w*|//?[ck])$", a, re.I) for a in rest)
+    if name == "git":                        # 設定可以指定要執行的程式：-c alias.x='!…'、-c core.pager=…
+        options = rest[:len(rest) - len(git_parts(args)[1]) - 1]
+        return any(a.startswith(("--exec-path=", "--config-env")) or (
+            a == "-c" and options[i + 1:i + 2] != ["core.quotepath=false"]) for i, a in enumerate(options))
+    if INTERPRETER.match(name) or name in ("awk", "gawk"):
+        return any(CODE_RUNS.search(a) for a in [*rest, *fed])
+    return name in CARRIERS or (args[0].startswith("$") and not powershell)
+
+
+def read_command(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) -> int:
+    """整個指令：每一段都看，回傳最嚴重的那一段。"""
     powershell = shell == "PowerShell"
     text, bodies = flatten(cmd, powershell)
     if powershell:
@@ -887,15 +924,15 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
         for here in spots:
             now = max([now, *[touch(o, here, scope) for o in outs], judge_program(args, here, scope, bodies, ins)])
         given = {w.split("=", 1)[0] for w in part[:len(part) - len(command_part(part))] if "=" in w}
-        if scope.guards_gates() and args and given - QUIET_SETTINGS and (program(args[0]) == "git" or must_match(args)):
-            now = max(now, ASK)              # 前面放環境變數：可能指定要執行的程式（GIT_PAGER、PYTEST_ADDOPTS）
-        # 不在名單上、會寫檔，或舊守門員不認得的查看指令：它的每個字都看看是不是要保護的檔案
-        if args and (outs or program(args[0]) in ("sort", "gh", "find") or git_parts(args)[0] in OLD_UNSURE
-                     or not view_part([program(args[0]), *args[1:]], powershell)):
-            for here in spots:
-                found = words_in(part) + ["."] * (program(args[0]) == "find")
-                if any([touch(w, here, scope) >= ASK for w in found]):
-                    now = max(now, ASK)
+        # 前面放環境變數可能指定要執行的程式（GIT_PAGER、PYTEST_ADDOPTS）；或夾帶別的指令
+        fed = [bodies[int(i[3:])][0] if re.fullmatch(r"@內文\d+", i) else i for i in ins]
+        if scope.guards_gates() and args and (carries_command(args, fed, sign == "|", powershell) or (
+                given - QUIET_SETTINGS and (program(args[0]) == "git" or must_match(args)))):
+            scope.carries = True
+        # 不在名單上：它的每個字都看看是不是要保護的檔案
+        if args and (outs or not view_part([program(args[0]), *args[1:]], powershell)):
+            if any([touch(w, here, scope) >= ASK for here in spots for w in words_in(part)]):
+                now = max(now, ASK)
         if lost and now == OK and (outs or (args and program(args[0]) in WRITERS | COPIERS)):
             now = LOOSE                      # 不知道現在在哪個資料夾
         level, scope.unsure = max(level, now), scope.unsure or now in (LOOSE, ASK)
@@ -922,10 +959,7 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
     inner = substitutions(text) if not powershell else []
     inner += [s for body, runs in bodies if runs for s in substitutions(body)]
     for piece in inner:
-        level = max(level, judge_text(piece, shell, cwd, scope, depth + 1))
-    body_words = {folder_of(w) for body, _ in bodies for w in re.split(r"[\s\x27\x22();]+", body)}
-    if any([touch(w, here, scope) >= ASK for w in body_words for here in spots]):
-        level = max(level, ASK)              # 內文（多半是一段程式）裡有要保護的檔案或資料夾
+        level = max(level, read_command(piece, shell, cwd, scope, depth + 1))
     # 檔名從前一段接過來（| 、迴圈、$( )）：看前面列出過哪些檔案
     chained = level == LOOSE or re.search(r"\||\$\(|`|<\(|\bfor", text)
     listing = chained and any([listed(p, here, scope) for p, places in seen for here in places])
@@ -936,13 +970,6 @@ def judge_text(cmd: str, shell: str, cwd: Path, scope: Scope, depth: int = 0) ->
 
 
 QUIET_SETTINGS = {"PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE"}
-OLD_UNSURE = {"cat-file", "check-ignore", "merge-base", "ls-tree"}
-
-
-def folder_of(word: str) -> str:
-    """有萬用字元的字只看它在哪個資料夾，不去掃描檔案（內文裡的 * 可能是乘號，掃整顆硬碟會逾時）。"""
-    cut = re.split(r"[*?\[]", word)[0]
-    return word if cut == word else cut.rsplit("/", 1)[0] + "/" if "/" in cut else "."
 
 
 def receiver(args: list[str]) -> str:
@@ -998,25 +1025,28 @@ POWERSHELL = {
     "select-object": "first last skip expandproperty property", "measure-object": "line word character",
     "sort-object": "property unique descending", "set-location": "path literalpath", "get-location": "",
 }
-QUIET = re.compile(r"(2>&1|[12&]?>[ \t]*/dev/null)(?=[\s;|&]|$)")
-QUIET_POWERSHELL = re.compile(r"(2>&1|2>[ \t]*\$null)(?=[\s;|]|$)", re.I)
-QUOTED_HEREDOC = re.compile(r"<<(['\"])(\w+)\1[ \t]*\n(.*?\n)?\2(?=\n|$)", re.S)
-RUNS_INSIDE = re.compile(r"`|\$[\w({@*#?!$-]")          # 雙引號裡的變數和 $( )
+QUIET = re.compile(r"(2>&1|[12&]?> ?/dev/null)(?=[ \n;|&]|$)")
+QUOTED_HEREDOC = re.compile(r"<<(['\"])([A-Za-z]+)\1 *\n([^\n]*\n)*?\2(?=\n|$)")
+# 名單只收這些字：一般英數字、中文和中文標點、普通空白和換行、下面列出的符號（引號裡面也一樣）。
+# $、反引號、反斜線、大括號、特殊空白都不在裡面：Bash 和 PowerShell 對它們的解讀不同，容易夾帶東西。
+SAFE_SYMBOLS = "-_./:,=+@%~^*?[]()<>|&;'\"#"     # # 只有在引號裡才收，引號外面是註解
+SAFE = re.compile(r"[A-Za-z0-9 \n\u3400-\u4dbf\u4e00-\u9fff"
+                  r"、。，：；！？（）「」『』《》〈〉" + re.escape(SAFE_SYMBOLS) + "]*")
 
 
 def plain_words(cmd: str, powershell: bool) -> list[list[str]] | None:
-    """把指令拆成一段一段的字。只認得最單純的寫法：看到變數、括號、寫入檔案、放到背景，就回傳 None（看不懂）。"""
+    """把指令拆成一段一段的字。只認得最單純的寫法：有安全符號以外的字、括號、寫入檔案、放到背景，就回傳 None。"""
     parts: list[list[str]] = [[]]
-    word, i, escape = None, 0, "`" if powershell else "\\"
-    if "\r" in cmd.replace("\r\n", "\n") or (powershell and re.search("[‘’‚‛“”„–—―]", cmd)):
-        return None                          # PowerShell 把這些全形引號和長橫線也當成引號和減號
-    cmd = cmd.replace("\r\n", "\n") + "\n"
+    word, i = None, 0
+    if not SAFE.fullmatch(cmd) or (powershell and re.search("\"\"|''", cmd)):    # PowerShell 的 "" 是一個引號
+        return None
+    cmd += "\n"
     while i < len(cmd):
         ch = cmd[i]
-        quiet = (QUIET_POWERSHELL if powershell else QUIET).match(cmd, i) if word is None else None
+        quiet = QUIET.match(cmd, i) if word is None and not powershell else None
         if quiet:
             i = quiet.end()
-        elif ch in " \t\n;|&":
+        elif ch in " \n;|&":
             if word is not None:
                 parts[-1].append(word)
                 word = None
@@ -1026,27 +1056,16 @@ def plain_words(cmd: str, powershell: bool) -> list[list[str]] | None:
             if ch in "\n;|&" and parts[-1]:
                 parts.append([])
             i += 2 if two else 1
-        elif ch == "#" and word is None:
-            i = cmd.index("\n", i)
         elif ch in "'\"":
-            end = i + 1
-            while end < len(cmd) and cmd[end] != ch:
-                end += 2 if ch == '"' and cmd[end] == escape else 1
+            end = cmd.find(ch, i + 1)
             text = cmd[i + 1:end]
-            if end >= len(cmd) or (ch == '"' and RUNS_INSIDE.search(re.sub(r"\\[$`\\]", "", text))) or (
-                    powershell and '"' in text):
+            if end < 0 or (powershell and '"' in text):
                 return None
-            if ch == '"' and not powershell:
-                text = re.sub(r'\\([$`"\\])', r"\1", text)
             word, i = (word or "") + text, end + 1
-        elif not powershell and (body := QUOTED_HEREDOC.match(cmd, i)) and "\n" not in cmd[i:body.start(2)]:
+        elif not powershell and (body := QUOTED_HEREDOC.match(cmd, i)):
             i = body.end()                   # <<'EOF' 的內文只是文字，交給名單上的程式讀
-        elif ch in "`$(){}<>" or (powershell and ch in "@[]") or (word is None and ch in "*?["):
+        elif ch in "()<>#" or (powershell and ch in "@[]") or (word is None and ch in "*?["):
             return None
-        elif ch == "\\" and not powershell:
-            if cmd[i + 1] != "\n":
-                word = (word or "") + cmd[i + 1]
-            i += 2
         else:
             word, i = (word or "") + ch, i + 1
     return [p for p in parts if p]
@@ -1070,6 +1089,8 @@ def view_part(words: list[str], powershell: bool = False) -> bool:
     """這一段是不是名單上的寫法。"""
     name, rest = words[0], words[1:]
     names = [w for w in rest if not w.startswith("-")]
+    if not all(SAFE.fullmatch(w) for w in words):
+        return False
     if VERSION.fullmatch(" ".join(words)):
         return True
     if name == "git":
@@ -1102,7 +1123,7 @@ def view_part(words: list[str], powershell: bool = False) -> bool:
         name, rest, names = "pytest", rest[2:], names[1:]
     if name == "pytest":
         paths = [w for i, w in enumerate(rest) if w in names and rest[max(i - 1, 0)] != "-k"]
-        return all(re.match(r"tests(/|$)", w) and ".." not in w for w in paths) and only_listed(
+        return "--" not in rest and all(re.match(r"tests(/|$)", w) and ".." not in w for w in paths) and only_listed(
             [w for w in rest if w not in PYTEST_OUT], PYTEST)
     if name == "python":
         return rest in (["tools/eol_check.py"], ["tools/check_env.py"], ["tools/spec_mutation.py"],
@@ -1112,7 +1133,7 @@ def view_part(words: list[str], powershell: bool = False) -> bool:
         options = POWERSHELL.get(name.lower())
         return options is not None and all(w[1:].lower() in options.split() for w in rest if w.startswith("-"))
     if name in ("echo", "printf"):
-        return True
+        return name == "echo" or not any(w.startswith("-") for w in rest)
     if name == "find":
         return all(w in FIND for w in rest if w.startswith("-"))
     if name == "uniq" and names:             # 第二個檔名是輸出
@@ -1131,6 +1152,294 @@ def only_looks(cmd: str, shell: str) -> bool:
     # 換了資料夾，python tools/… 就不一定是這個專案的程式
     moved = any(p[0].lower() in ("cd", "set-location") for p in parts)
     return not (moved and any({"python", "pytest"} & set(p) for p in parts))
+
+
+# ---- 底線：main 舊版的判斷，原樣保留（名稱前面加 old_），不要改 ----
+# 舊版會問人或擋下的，新版至少要問人；唯一的例外是完整符合純查看名單的指令（only_looks）。
+
+OLD_READ_ONLY = {
+    "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ls", "wc", "diff", "cmp", "stat",
+    "file", "echo", "printf", "pwd", "which", "true", "test", "[", "uniq", "cut", "tr", "jq", "nl", "md5sum",
+    "sha256sum", "realpath", "basename", "dirname", "tree", "cd", "read",
+}
+OLD_SHELL_WORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "time"}
+OLD_GIT_SAFE = {"status", "diff", "log", "show", "blame", "ls-files", "grep", "rev-parse", "add", "commit", "push",
+            "fetch", "remote", "shortlog", "describe"}
+OLD_UV_OPTIONS_WITH_VALUE = {"--group", "--directory", "--project", "--with", "--python", "-p", "--extra", "--package",
+                         "--env-file", "--only-group"}
+OLD_INLINE_CODE = {"python": "-c", "python3": "-c", "py": "-c", "node": "-e", "perl": "-e", "ruby": "-e", "bash": "-c",
+               "sh": "-c", "zsh": "-c", "pwsh": "-Command", "powershell": "-Command"}
+OLD_MENTION = re.compile(
+    r"\.feature|ux/|\.github|\.claude|pyproject\.toml|report\.py|spec_mutation\.py|eol_check\.py|guard\.py|"
+    r"settings(\.local)?\.json|claude\.md|"
+    r"ux設計|網站規格|題庫\.json|\.githooks|security\.py|security-accept|\.gitleaks|\.semgrepignore|zizmor\.ya?ml|"
+    + r"\.coveragerc|\.?pytest\.ini|setup\.cfg|tox\.ini|conftest\.py"
+)
+OLD_WRITE_OP = re.compile(
+    r"(\bsed\s+(-\w+\s+)*-\w*i|\bperl\s+-\w*i|\btee\b|\brm\b|\brmdir\b|\bmv\b|\bcp\b|\binstall\b|\btruncate\b"
+    r"|\btouch\b|\bdd\b|\battrib\b|\bchmod\b|\bchown\b|\bicacls\b|\bln\b|\bunlink\b"
+    r"|\bgit\s+(checkout|restore|rm|mv|apply|stash|reset)\b"
+    r"|set-content|add-content|out-file|remove-item|move-item|copy-item|new-item|rename-item|clear-content"
+    r"|\bdel\b|\berase\b|\bren\b|\bxcopy\b|\brobocopy\b"
+    r"|write_text|write_bytes|\bopen\([^)]*['\"][wax+]|shutil\.|os\.(remove|unlink|rename|replace)"
+    r"|\.unlink\(|\.rename\(|\.replace\()",
+    re.I,
+)
+OLD_REDIRECT = re.compile(r"(?<![0-9&<])>>?\s*(?!&)[\"']?([^\s\"'&|;]+)")
+
+
+def old_segments(cmd: str) -> list[list[str]] | None:
+    """把指令切成一段一段（用 ; && || | 隔開）；切不開（例如引號沒有配對）就回傳 None。"""
+    lexer = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    parts, current = [], []
+    for token in tokens:
+        # 連在一起的符號（例如 "); "、"<("）也是分段：不然 `$(ls x); rm …` 會跟前面的 ls 黏成同一段
+        if token in SEPARATORS or (set(token) <= set("();&|<>") and any(ch in token for ch in "();|")):
+            if current:
+                parts.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current:
+        parts.append(current)
+    return parts
+
+
+def old_writes_somewhere(tokens: list[str]) -> bool:
+    """有沒有把輸出導到檔案（導到 /dev/null 或 2>&1 不算）。"""
+    for i, token in enumerate(tokens):
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if token in REDIRECTS and nxt != "/dev/null":
+            return True
+        if token == ">&" and not nxt.isdigit():
+            return True
+    return False
+
+
+def old_command_part(tokens: list[str]) -> list[str]:
+    """拿掉開頭的環境變數（X=1）和迴圈、條件的骨架字（do、done、while……），留下實際執行的指令。"""
+    while tokens and (tokens[0] in OLD_SHELL_WORDS or tokens[0] in SHELL_ENDS
+                      or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0])):
+        tokens = tokens[1:]
+    return tokens
+
+
+def old_pytest_safe(args: list[str], cwd: Path, protected: set[str], project: Path) -> bool:
+    """跑測試是安全的，除非把結果檔或暫存資料夾指到規格或關卡上。"""
+    return not any(old_hits_for(v, cwd, protected, project) for v in option_values(args))
+
+
+def old_spec_mutation_safe(args: list[str], cwd: Path, protected: set[str], project: Path) -> bool:
+    """跑規格變異測試是安全的（只在 spec-mutants/ 底下的複本裡改），除非結果檔（--out）或專案資料夾指到規格或關卡上。
+    --out X 和 --out=X 兩種寫法都要看；不是選項的字一律當成路徑檢查。"""
+    values = [a.split("=", 1)[1] if a.startswith("-") else a for a in args if not a.startswith("-") or "=" in a]
+    return not any(old_hits_for(v, cwd, protected, project) for v in values)
+
+
+def old_report_safe(args: list[str], cwd: Path, protected: set[str], project: Path) -> bool:
+    """跑中文報表是安全的（只讀結果檔），除非 --out 把報表寫到規格或關卡上。--out X 和 --out=X 兩種寫法都要看。"""
+    outs = [a.split("=", 1)[1] for a in args if a.startswith("--out=")]
+    outs += [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--out"]
+    if args and args[-1] == "--out":
+        return False
+    return not any(old_hits_for(v, cwd, protected, project) for v in outs)
+
+
+def old_read_only(tokens: list[str], cwd: Path = Path("."), protected: frozenset | set = frozenset(),
+              project: Path = Path(".")) -> bool:
+    """這一段確定不會改檔案嗎？不確定就回傳 False。"""
+    tokens = old_command_part(tokens)
+    if not tokens:
+        return True
+    if old_writes_somewhere(tokens):
+        return False
+    name = os.path.basename(tokens[0])
+    args = tokens[1:]
+    if name in OLD_READ_ONLY or name == "for" or tokens[0] in ("<", "<<", "<<<"):   # for 那一行只是列出要跑哪些
+        return True
+    if name in ("xargs", "parallel"):        # 看 xargs 實際要執行的指令：只是看就放行，會改檔案就不是
+        inner = after_options(args, XARGS_OPTIONS_WITH_VALUE)
+        if name == "parallel" and ":::" in inner:
+            inner = inner[:inner.index(":::")]
+        return old_read_only(inner, cwd, protected, project)
+    if name == "pytest":
+        return old_pytest_safe(args, cwd, protected, project)
+    if name == "sed":
+        return not any(a.startswith("-i") or a.startswith("--in-place") for a in args)
+    if name == "find":
+        return not any(a in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf") for a in args)
+    if name == "ruff":
+        return bool(args) and args[0] == "check" and "--fix" not in args
+    if name == "mutmut":
+        return bool(args) and args[0] in ("run", "results", "show", "export-cicd-stats")
+    if name in ("python", "python3"):
+        rest = [a for a in args if a not in ("-B", "-I", "-u")]
+        if rest[:2] == ["-m", "pytest"]:
+            return old_pytest_safe(rest[2:], cwd, protected, project)
+        if rest and norm(rest[0]).endswith("tools/spec_mutation.py"):
+            return old_spec_mutation_safe(rest[1:], cwd, protected, project)
+        if rest and norm(rest[0]).endswith("tools/report.py"):
+            return old_report_safe(rest[1:], cwd, protected, project)
+        return bool(rest) and norm(rest[0]).endswith("tools/eol_check.py")     # 換行檢查只讀不改
+    if name == "uv":
+        if not args or args[0] != "run":
+            return False
+        i, inner = 1, cwd
+        while i < len(args) and args[i].startswith("-"):
+            if args[i] in ("--directory", "--project") and i + 1 < len(args):
+                inner = cwd / args[i + 1]
+            i += 2 if args[i] in OLD_UV_OPTIONS_WITH_VALUE else 1
+        return old_read_only(args[i:], inner, protected, project) if i < len(args) else False
+    if name == "git":
+        sub, rest = git_parts(tokens)
+        if sub in OLD_GIT_SAFE:
+            return True
+        if sub in ("switch", "checkout"):    # 只有「開新分支」：git switch -c 名稱 / git checkout -b 名稱
+            return len(rest) == 2 and rest[0] in ("-c", "-C", "-b", "-B", "--create")
+        if sub == "branch":
+            return not any(a in ("-d", "-D", "-m", "-M", "--delete", "--move") for a in rest)
+        return False
+    return False
+
+
+def old_hits_for(word: str, cwd: Path, protected: set[str], project: Path) -> list[str]:
+    """指令裡的一個字會碰到哪些規格或關卡檔案（萬用字元、變數、拆開的檔名都算進去）。"""
+    if not word or word == "/dev/null":
+        return []
+    word = expand_known(word, cwd)
+    special = re.search(r"[$`{]", word)
+    if special:                              # 有變數、看不出完整檔名：看它寫出的資料夾裡有沒有規格或關卡
+        prefix = word[:special.start()]
+        if "/" not in prefix:                # 只有 "$f"：看不出在哪個資料夾，交給「列出檔名的那一段」判斷
+            return []
+        folder = relative(cwd / prefix.rsplit("/", 1)[0], project)
+        return sorted(p for p in protected if folder is not None and posix_parent(p).lower() == folder.lower())
+    if any(ch in word for ch in "*?["):
+        found = []
+        for match in glob.glob(str(cwd / word), recursive=True):
+            rel = relative(Path(match), project)
+            if rel is not None:
+                found += covers(rel, protected)
+            elif contains_project(Path(match), project):   # 例如 /* 或 ../../* 包住了整個專案
+                found += sorted(protected)
+        return sorted(set(found))
+    target = cwd / word
+    rel = relative(target, project)
+    if rel is None:                          # 在專案外面：只有專案的上層資料夾才會動到規格或關卡
+        return sorted(protected) if contains_project(target, project) else []
+    # 不要求檔案存在：大小寫不同的寫法在分大小寫的電腦上找不到，在 Windows、macOS 上卻是同一個檔案
+    return covers(rel, protected)
+
+
+def old_hits_in_code(code: str, cwd: Path, protected: set[str], project: Path) -> list[str]:
+    """寫在指令裡的一小段程式（python -c "…"）提到的路徑；檔名可能被拆開，所以只要資料夾裡有規格或關卡就算。"""
+    found = []
+    for word in PATH_IN_CODE.findall(code):
+        if not word.strip("/"):              # 程式裡單獨的 / 多半是除號，不是根目錄
+            continue
+        hits = old_hits_for(word, cwd, protected, project)
+        if not hits and not (cwd / word).exists():
+            folder = relative((cwd / word).parent, project)
+            hits = [p for p in protected
+                    if folder is not None and posix_parent(p).lower() == folder.lower()]
+        found += hits
+    return found
+
+
+def old_find_hits(args: list[str], cwd: Path, protected: set[str], project: Path) -> list[str]:
+    """find 會找到哪些規格或關卡：有 -name 篩選時，只算名稱對得上的（例如 -name '*.pyc' 碰不到規格）。"""
+    roots = []
+    for arg in args:
+        if arg.startswith("-") or arg in ("(", "!"):
+            break
+        roots.append(arg)
+    found = [h for root in roots or ["."] for h in old_hits_for(root, cwd, protected, project)]
+    names = [(args[i + 1], args[i] == "-iname") for i, a in enumerate(args[:-1]) if a in ("-name", "-iname")]
+    if names:
+        def matches(path: str) -> bool:
+            return any(fnmatch.fnmatchcase(part.lower() if nocase else part, pattern.lower() if nocase else pattern)
+                       for part in path.split("/") for pattern, nocase in names)
+        found = [h for h in found if matches(h)]
+    return found
+
+
+def old_listed(tokens: list[str], cwd: Path, protected: set[str], project: Path) -> list[str]:
+    """「列出檔名」的指令（ls、find、git ls-files、printf、grep -l、for … in）列到哪些規格或關卡。"""
+    tokens = old_command_part(tokens)
+    if not tokens:
+        return []
+    name, args = os.path.basename(tokens[0]), tokens[1:]
+    words = [a for a in args if not a.startswith("-")]
+    if name == "find":
+        return old_find_hits(args, cwd, protected, project)
+    if name in ("ls", "tree", "dir"):
+        words = words or ["."]
+    elif name == "for":
+        words = args[args.index("in") + 1:] if "in" in args else []
+    elif name in ("grep", "egrep", "fgrep", "rg"):
+        if not any(a in ("-e", "-f") or a.startswith("--regexp") for a in args):
+            words = words[1:]               # 第一個是要找的字，不是檔名
+        recursive = name == "rg" or any(re.match(r"^-[a-zA-Z]*[rR]", a) or a == "--recursive" for a in args)
+        words = words or (["."] if recursive else [])
+    elif name == "git" and git_parts(tokens)[0] in ("ls-files", "ls-tree", "grep"):
+        sub, rest = git_parts(tokens)
+        words = [a for a in rest if not a.startswith("-")]
+        if sub == "ls-tree" and words:
+            words = words[1:]
+        words = words or (["."] if sub == "ls-files" else [])
+    elif name not in ("printf", "echo"):
+        return []
+    return [h for w in words for h in old_hits_for(w, cwd, protected, project)]
+
+
+def old_hits_in_segment(tokens: list[str], cwd: Path, protected: set[str], project: Path) -> list[str]:
+    tokens = old_command_part(tokens)
+    if tokens and os.path.basename(tokens[0]) == "find":
+        return old_find_hits(tokens[1:], cwd, protected, project)
+    found = []
+    name = os.path.basename(tokens[0]).lower() if tokens else ""
+    for i, token in enumerate(tokens[1:], start=1):
+        if OLD_INLINE_CODE.get(name) == tokens[i - 1]:
+            found += old_hits_in_code(token, cwd, protected, project)
+        elif token.startswith("-"):
+            found += [h for v in option_values([token]) for h in old_hits_for(v, cwd, protected, project)]
+        else:
+            found += old_hits_for(token.split("=", 1)[1] if re.match(r"^[A-Za-z_]\w*=", token) else token,
+                              cwd, protected, project)
+    return found
+
+
+def old_asks(cmd: str, shell: str, cwd: Path, scope: Scope) -> bool:
+    """舊守門員會不會問人。測試鎖也用同一套（把 tests/ 當成要保護的檔案），另外加上舊測試鎖擋下的條件。"""
+    gates, files, project = scope.guards_gates(), scope.files, scope.project
+    mentions = scope.mention.search(norm(cmd)) or (gates and OLD_MENTION.search(norm(cmd)))
+    if scope.looks("tests/x") and (OLD_WRITE_OP.search(cmd) and mentions or any(
+            scope.mention.search(" " + t) or touch(t, cwd, scope) == BLOCK for t in OLD_REDIRECT.findall(cmd))):
+        return True
+    parts = None if shell == "PowerShell" else old_segments(cmd)
+    if parts is None:                        # PowerShell 或切不開的指令：提到規格或關卡就問
+        return bool(mentions)
+    here, unsafe, hits, places = cwd, False, [], []
+    for part in parts:
+        places.append(here)
+        if gates and program(part[0]) == "git" and git_is_dangerous(part, here):
+            return True
+        if old_read_only(part, here, files, project):
+            if part[0] == "cd" and len(part) > 1:
+                here = here / part[1]
+            continue
+        unsafe = True
+        hits += old_hits_in_segment(part, here, files, project)
+    chained = re.search(r"\||\$\(|`|<\(", cmd) or any(old_command_part(p)[:1] == ["for"] for p in parts)
+    if unsafe and chained:
+        hits += [h for part, place in zip(parts, places, strict=True) for h in old_listed(part, place, files, project)]
+    scope.hits += hits
+    return bool(hits or (mentions and (unsafe or "$(" in cmd or "`" in cmd)))
 
 
 # ---- 測試（tests/）：守門員和測試鎖都用這一份 ----

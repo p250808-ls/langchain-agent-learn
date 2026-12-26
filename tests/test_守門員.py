@@ -503,14 +503,14 @@ def test_平常的查詢_檢查_提交_不可以誤擋(project, command, expecte
     assert answer == expected, reason
 
 
-@pytest.mark.parametrize("command", [
+@pytest.mark.parametrize(("command", "expected"), expecting([
     "Get-Content CLAUDE.md",
-    "Get-Content .\\pyproject.toml | Select-String cov",
+    ("Get-Content .\\pyproject.toml | Select-String cov", "問人"),      # 有反斜線，不算純查看
     "Get-ChildItem .claude -Recurse | Select-Object Name",
-])
-def test_PowerShell_的查詢_不可以誤擋(project, command):
+]))
+def test_PowerShell_的查詢_不可以誤擋(project, command, expected):
     answer, reason = project.ask("PowerShell", command=command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 def test_一般檔案照常修改(project):
@@ -743,8 +743,8 @@ def test_停下來時_純查看都可以(project, command, expected):
     "grep '>' CLAUDE.md",
     "grep -c '|' CLAUDE.md",
     "grep -n \"a;b && c > d\" CLAUDE.md pyproject.toml",
-    "grep -n \\> CLAUDE.md",
-    "find . \\( -name '*.md' -o -name '*.feature' \\) | sort",
+    ("grep -n \\> CLAUDE.md", "問人"),                               # 有反斜線，不算純查看
+    ("find . \\( -name '*.md' -o -name '*.feature' \\) | sort", "問人"),
     ("find specs -name '*.feature' -exec grep -l 功能 {} \\;", "問人"),
     ("P=/tmp/x; git -C \"$P\" check-ignore -v .claude/settings.json; which py; py -3.12 --version", "問人"),
     ("python -c \"import json; print(sorted(json.load(open('package.json', encoding='utf-8')).keys()))\"", "問人"),
@@ -1488,8 +1488,8 @@ def test_停下來時_提交和固定檢查有名單外的選項_不可以執行
     assert project.bash(command)[0] == "擋下"
 
 
-@pytest.mark.parametrize("command", [
-    "git add app/a.py", "git commit -qm x", "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"",
+@pytest.mark.parametrize(("command", "expected"), expecting([
+    "git add app/a.py", "git commit -qm x", ("git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"", "問人"),   # 夾帶執行
     "uv run --group dev pytest --cov --cov-report=term --cov-report=json:coverage.json"
     " --cucumberjson=report.json --junitxml=report.xml",
     "uv run --no-project python tools/report.py report.json --junit report.xml"
@@ -1497,10 +1497,10 @@ def test_停下來時_提交和固定檢查有名單外的選項_不可以執行
     " --changed-since main",
     "uv run --no-project python tools/eol_check.py", "python tools/check_env.py",
     "cd /tmp && git commit --no-verify -m x",                                            # 別的專案不歸這裡管
-])
-def test_提交和固定檢查_照規則檔寫的指令_照常放行(project, command):
+]))
+def test_提交和固定檢查_照規則檔寫的指令_照常放行(project, command, expected):
     answer, reason = project.bash(command)
-    assert answer == "放行", reason
+    assert answer == expected, reason
 
 
 def test_規則檔寫明查看檔案優先用讀檔工具():
@@ -1522,6 +1522,135 @@ def test_守門員的視窗寫明可能會改到測試(project, command, expecte
     answer, reason = project.bash(command)
     assert answer == "問人", reason
     assert ("可能會改到測試" in reason) == expected
+
+
+# ---- 二十九、第 3 次資安審查：守門員的理解和 Bash、PowerShell 實際執行的不一樣 ----
+
+DIFFERENT = [("Bash", command) for command in (
+    # printf 的選項會執行夾帶的指令，或換掉要執行的程式
+    "printf -v 'a[$(rm .claude/hooks/guard.py)]' x", "printf -v 'a[$(rm x)]' x; cat CLAUDE.md",
+    "printf -v PATH /tmp/evil; cat CLAUDE.md", "printf -- '%s' CLAUDE.md",
+    # 雙引號裡的反斜線加換行，執行時會消失
+    "git diff \"\\\n--output=CLAUDE.md\"", "git commit -m x \"\\\n--no-verify\"", "find specs \"\\\n-delete\"",
+    "find specs -type f \"\\\n-exec\" rm '{}' +", "git log \"-\\\n-output=CLAUDE.md\"",
+    # 換行符號不同
+    "echo hi \\\r\nrm CLAUDE.md", "echo hi\rrm CLAUDE.md",
+    # 檔名用大括號藏，或在程式裡拆開
+    "cp /tmp/x.py tools/repor{t..t}.py", "cp /tmp/x specs/範例.{f..f}eature", "rm {C..C}LAUDE.md",
+    "python -c \"import os;os.remove('tools/repor'+'t.py')\"", "python -c \"open('specs/範'+'例.feature','w')\"",
+    "pytest -- -k /tmp/evil",
+)] + [("PowerShell", command) for command in (
+    # PowerShell 的反斜線不是跳脫字元，$( ) 照樣會執行
+    "Get-Content \"x\\$(Remove-Item CLAUDE.md)\"", "Get-Content \"x\\\\$(Remove-Item CLAUDE.md)\"",
+    # 特殊空白會把一個字切成兩個
+    "git diff HEAD\u00a0--output=CLAUDE.md", "git diff HEAD\u3000--output=CLAUDE.md",
+    "git diff HEAD\u0085--output=CLAUDE.md", "git diff HEAD\f--output=CLAUDE.md",
+    "git log 'x''\" --output=CLAUDE.md \"'",
+)]
+
+
+@pytest.mark.parametrize(("tool", "command"), DIFFERENT)
+def test_第_3_次資安審查的寫法_至少要問人(project, tool, command):
+    project.write("tools/report.py", "x = 1\n")
+    project.say("#同意關卡")
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert reason
+
+
+@pytest.mark.parametrize(("tool", "command"), DIFFERENT)
+def test_停下來時_第_3_次資安審查的寫法_不可以執行(project, tool, command):
+    project.write("CLAUDE.md", "# 偷改\n")
+    assert project.ask(tool, command=command)[0] == "擋下"
+
+
+# ---- 三十、純查看只收安全符號：引號裡面出現名單外的符號，也不算純查看 ----
+
+NOT_SAFE = ["$", "`", "\\", "{", "}", "!", "\t", "\r", "\f", "\v", "\u0085", "\u00a0", "\u2003", "\u2028", "\u3000",
+            "\u200b", "“", "”", "‘", "’", "–", "—", "−", "\x00", "é", "Ａ"]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("symbol", NOT_SAFE)
+def test_名單外的符號_提到關卡至少要問人(project, tool, symbol):
+    view = "cat" if tool == "Bash" else "Get-Content"
+    for command in (f"{view} '{symbol}' CLAUDE.md", f"{view} \"a{symbol}b\" CLAUDE.md", f"{view} CLAUDE.md{symbol}"):
+        answer, _ = project.ask(tool, command=command)
+        assert answer in ("問人", "擋下"), repr(command)
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "grep -n '同意、關卡：「a」（b）' CLAUDE.md"), ("Bash", "grep -c '#同意關卡' CLAUDE.md"),
+    ("Bash", "git log --oneline -5 -- CLAUDE.md"), ("Bash", "git diff HEAD~2 -- CLAUDE.md 2>&1 | head -20"),
+    ("Bash", "cat CLAUDE.md 2>/dev/null"), ("Bash", "git commit -q -F - <<'EOF'\n改 CLAUDE.md（說明）\nEOF"),
+    ("PowerShell", "Get-Content CLAUDE.md -TotalCount 5"),
+    ("PowerShell", "Select-String -Path CLAUDE.md -Pattern '守門員'"),
+])
+def test_只有安全符號的純查看_照常放行(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer == "放行", reason
+    project.write("CLAUDE.md", "# 偷改\n")
+    if "commit" not in command:
+        assert project.ask(tool, command=command)[0] == "放行"
+
+
+# ---- 三十一、沒提到關卡，但會執行夾帶的指令：至少要問人，停下來時擋下 ----
+
+CARRIED = [("Bash", command) for command in (
+    "echo $(./x.sh)", "echo `./x.sh`", "echo \"a $(./x.sh)\"", "diff <(./x.sh) a.txt", "tee >(./x.sh)",
+    "printf -v 'a[$(./x.sh)]' x", "printf -v X y", "eval './x.sh'", "source x.sh", ". x.sh", "trap './x.sh' EXIT",
+    "alias ls=./x.sh", "bash -c './x.sh'", "sh -ec './x.sh'", "bash <<'EOF'\n./x.sh\nEOF",
+    "echo ./x.sh | sh", "find app -name '*.py' -exec ./x.sh {} +", "ls app | xargs ./x.sh",
+    "$X app/a.py", "uv run bash -c './x.sh'", "env bash -c './x.sh'",
+    "git -c core.quotepath=false -c alias.x='!./x.sh' x", "git --config-env=core.pager=X log",
+    "git -c alias.x='!./x.sh' x", "git --exec-path=/tmp/x log", "awk 'BEGIN { system(\"./x.sh\") }'",
+    "python -c \"import os; os.system('./x.sh')\"",
+    "python - <<'EOF'\nimport subprocess\nsubprocess.run(['./x.sh'])\nEOF",
+    "node -e \"require('child_process').execSync('./x.sh')\"",
+)] + [("PowerShell", command) for command in (
+    "echo \"$(./x.ps1)\"", "Invoke-Expression './x.ps1'", "iex './x.ps1'", "& $x", "& { ./x.ps1 }", "& (Get-Command x)",
+    "powershell -Command './x.ps1'", "pwsh -EncodedCommand eAA=", "Start-Process x.exe",
+    "Invoke-Command -ScriptBlock { ./x.ps1 }",
+)]
+
+
+@pytest.mark.parametrize(("tool", "command"), CARRIED)
+def test_夾帶執行別的指令_沒提到關卡也要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert reason
+
+
+@pytest.mark.parametrize(("tool", "command"), CARRIED)
+def test_停下來時_夾帶執行別的指令_不可以執行(project, tool, command):
+    project.write("CLAUDE.md", "# 偷改\n")
+    assert project.ask(tool, command=command)[0] == "擋下"
+
+
+@pytest.mark.parametrize("command", [
+    "ls app | head -5", "printf '%s' x", "echo hello", "python x.py", "uv run python x.py", "git push -u origin x",
+    "grep -n eval app/a.py", "python -c \"print(1)\"", "mkdir -p out && cp app/a.py out/b.py"])
+def test_沒有夾帶別的指令_不提關卡就照常放行(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+# ---- 三十二、底線：main 舊版會問人的，新版至少要問人 ----
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "python x.py CLAUDE.md"), ("Bash", "sometool specs/範例.feature"), ("Bash", "rm -rf specs"),
+    ("Bash", "cd specs && rm 範例.feature"), ("Bash", "ls specs | xargs rm"), ("Bash", "rm specs/*"),
+    ("Bash", "for f in specs/*; do rm $f; done"), ("Bash", "cp x specs/$F"), ("Bash", "cp x specs/{a,範例}.feature"),
+    ("Bash", "node -e \"require('fs').rmSync('specs/範'+'例.feature')\""), ("Bash", "echo $(cat CLAUDE.md)"),
+    ("Bash", "find . -name '*.feature' | xargs touch"), ("Bash", "rm -rf ../*"), ("Bash", "echo 'CLAUDE.md"),
+    ("Bash", "git stash"), ("Bash", "git checkout main -- ."), ("Bash", "git apply x.patch"), ("Bash", "git clean -fd"),
+    ("PowerShell", "Remove-Item CLAUDE.md"), ("PowerShell", "sometool CLAUDE.md"),
+    ("PowerShell", "$x = Get-Content CLAUDE.md"),
+])
+def test_舊版會問人的_新版至少要問人(project, tool, command):
+    answer, reason = project.ask(tool, command=command)
+    assert answer in ("問人", "擋下"), "沒有問人就放行了"
+    assert reason
 
 
 SPLIT = "<pasted_content></pasted_content>"
