@@ -13,7 +13,8 @@ Claude Code 在這些時間點呼叫這個檔案（事件從標準輸入送進�
 指令會不會改到 tests/，和守門員用同一套判斷（shared.py）。
 事前的檢查只看得到指令文字（路徑藏在腳本裡就看不到），所以上面每個時間點都會比對 tests/ 的內容：
 沒經過使用者同意就變了，後面的修改全部先停下來，只能查看。中途取消的動作沒有「做完」的通知，靠下一個動作開始前比對。
-算同意的只有：這一輪解鎖時寫出的檔案、解鎖那一輪在視窗同意的檔案、看過清單以後打的「#解鎖測試」（後面不寫檔名）。
+算同意的只有：這一輪解鎖時寫出的檔案、解鎖那一輪在視窗同意的檔案、看過清單以後打的「#解鎖測試」（後面沒有別的字）。
+已經停下來時寫出檔名是要還原：那一輪結束時，不要的內容還在就繼續停著，AI 改成別的內容才算同意，並列出來。
 切換分支、合併帶來的是同意過的版本 → 放行，顯示一行通知（判斷方式和守門員一樣）。
 
 紀錄放在 .claude/test-lock/（不提交；守門員不讓 AI 改這個資料夾）：
@@ -28,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import guard
 import shared
 from guard import (
     ABSENT,
@@ -127,12 +129,13 @@ def prints_now(project: Path) -> dict[str, str]:
     return found
 
 
-def first_state(project: Path, now: dict[str, str]) -> dict:
+def first_state(project: Path, now: dict[str, str], write: bool = True) -> dict:
     """還沒有紀錄：第一次使用就記下現在的樣子；只有舊版測試鎖留下的內容，就從那一份開始比對。"""
     old, texts = load_baseline(project), tests_now(project)
     if old is None:
-        save_baseline(project, texts)
         old = texts
+        if write:
+            save_baseline(project, texts)
     current = {name: now[name] if texts.get(name) == text else fingerprint(text.encode("utf-8"))
                for name, text in old.items()}
     return {"current": current, "versions": {name: [version] for name, version in current.items()}}
@@ -148,8 +151,9 @@ def accept(state: dict, now: dict[str, str], files: list[str]) -> None:
             state["current"][name] = now[name]
 
 
-def review(project: Path, done: str = "") -> Status:
-    """比對現在的內容和同意過的版本。done 是剛做完的動作編號：使用者在視窗同意它改的檔案，算同意過。"""
+def review(project: Path, done: str = "", write: bool = True) -> Status:
+    """比對現在的內容和同意過的版本。done 是剛做完的動作編號：使用者在視窗同意它改的檔案，算同意過。
+    write=False：只看，不改紀錄（給守門員查測試檔有沒有停下來）。"""
     now, steps = prints_now(project), len(head_steps(project))
     try:
         state = shared.load_record(state_file(project)) or {}
@@ -161,11 +165,13 @@ def review(project: Path, done: str = "") -> Status:
                                                f" {len(now)} 個檔案是不是你同意過的版本。")
     head = head_of(project)
     if not state:
-        state = {**first_state(project, now), "head": head, "steps": steps}
+        state = {**first_state(project, now, write), "head": head, "steps": steps}
     status, before = Status(now, state), dict(state["current"])
     agreed = state.get("waiting", {}).pop(done, []) if done else []
-    free = (unlocked_files(project) or set()) | {name.lower() for name in agreed}
-    changed = differences(before, now)
+    opened = unlocked_files(project)
+    free = (opened or set()) | {name.lower() for name in agreed}
+    undoing = state.get("restoring", {}) if opened is not None else {}      # 正在改回來的檔案：這一輪結束時才看結果
+    changed = [name for name in differences(before, now) if name not in undoing]
     others = [name for name in changed if name.lower() not in free]
     known = all(now.get(name, ABSENT) in state["versions"].get(name, []) for name in others)
     if others and not (known and head and head != state["head"] and committed(project, others)
@@ -178,10 +184,11 @@ def review(project: Path, done: str = "") -> Status:
         accept(state, now, changed)
         state.update(head=head, steps=steps, shown="")
         if others:
-            moved_baseline(project, others)
+            if write:
+                moved_baseline(project, others)
             listing = short_list([name if name in now else f"{name}（這個分支沒有）" for name in others])
             status.notice = f"ℹ️ 切換或合併了分支，這些測試檔跟著變；都是你同意過的版本，已放行：{listing}。"
-    if shared.seal(state) != loaded:
+    if write and shared.seal(state) != loaded:
         shared.save_record(state_file(project), state)
     return status
 
@@ -199,19 +206,25 @@ def warn(project: Path, status: Status) -> str:
     if status.state.get("shown") != shown:
         status.state["shown"] = shown
         shared.save_record(state_file(project), status.state)
-    back = f"- 不要這些修改 → {KEYWORD} {' '.join(status.files[:10])}（這一輪開放 AI 把它改回來）"
-    if len(status.files) > 10:
-        back = f"- 不要這些修改 → {KEYWORD} 檔名（把要改回來的檔案都寫出來，這一輪開放 AI 改）"
-    if status.state.get("lost"):             # 不知道原本是什麼內容，只能請使用者看過再決定
+    try:
+        gates = guard.review(project, write=False)
+    except Exception:  # noqa: BLE001 — 看不出守門員有沒有停下來，也要照樣擋下，只是少說一邊
+        gates = None
+    lost = bool(status.state.get("lost"))
+    if gates and gates.problem:
+        return status.problem + "\n" + guard.how_both(status.files, bool(gates.state), not lost)
+    # 每個檔案都要寫出來：這一行照抄就要有用
+    back = f"- 不要這些修改，這一輪開放 AI 改回來 → 照打這一行：\n  {KEYWORD} {' '.join(status.files)}"
+    if lost:                                 # 不知道原本是什麼內容，只能請使用者看過再決定
         back = "- 不確定內容對不對 → 請 AI 用 git 比對給你看"
     return (status.problem + "\n怎麼辦（請使用者自己打在訊息最開頭，貼上的不算）：\n" + back + "\n"
-            f"- 內容沒問題 → {KEYWORD}（後面不要寫檔名），會記住現在的內容\n"
+            f"- 內容沒問題，記住現在的內容 → 只打這一行，後面不要接別的字：\n  {KEYWORD}\n"
             "- 不知道是誰改的 → 直接問 AI；AI 現在還是可以查看檔案，"
             "上次鎖回時的內容在 .claude/test-lock/baseline.json。")
 
 
 def agree(project: Path, status: Status) -> str:
-    """使用者打了「#解鎖測試」、沒有寫檔名：看過的就是現在這些內容，才算同意。回傳給使用者的通知。"""
+    """使用者只打了「#解鎖測試」：看過的就是現在這些內容，才算同意。回傳給使用者的通知。"""
     shown = status.state.get("shown")
     if shown != shared.seal(status.now):
         return ("⚠️ 你看到清單以後，測試檔又被改了，所以剛才的同意先不算數。" if shown else
@@ -224,10 +237,34 @@ def agree(project: Path, status: Status) -> str:
     return "✅ 已記住你同意的測試檔內容。這次同意的是：\n" + (status.problem.partition("\n")[2] or "- 目前的全部內容")
 
 
+def undo(project: Path, status: Status, files: list[str]) -> None:
+    """使用者要把這些檔案改回來：記下不要的是哪個內容，這一輪結束時才看得出有沒有改掉。"""
+    wanted = {name.lower() for name in files}
+    status.state["restoring"] = {name: status.now.get(name, ABSENT) for name in status.files if name.lower() in wanted}
+    shared.save_record(state_file(project), status.state)
+
+
+def undone(project: Path, status: Status) -> tuple[list[str], str]:
+    """要改回來的檔案，這一輪結束時怎麼樣了：回傳（不要的內容還在的檔案, 給使用者的說明）。"""
+    left, same, other = [], [], []
+    for name, unwanted in status.state.pop("restoring", {}).items():
+        version = status.now.get(name, ABSENT)
+        agreed = status.state["current"].get(name, ABSENT)
+        (same if version == agreed else left if version == unwanted else other).append(name)
+    if not (left or same or other):
+        return [], ""
+    accept(status.state, status.now, other)
+    shared.save_record(state_file(project), status.state)
+    lines = [f"- {what}：{name}" for what, names in (
+        ("⚠️ 還沒還原，你不要的內容還在，繼續停著", left), ("✅ 已改回原本的內容", same),
+        ("⚠️ 沒有改回原本，AI 改成了別的內容（算你同意，請看一下）", other)) for name in names]
+    return left, "\n你要還原的檔案：\n" + "\n".join(lines)
+
+
 def forget_waiting(project: Path, status: Status) -> None:
-    """視窗的同意只算這一輪。"""
-    if status.state.get("waiting"):
-        status.state["waiting"] = {}
+    """視窗的同意、要還原哪些檔案，都只算這一輪。"""
+    if status.state.get("waiting") or status.state.get("restoring"):
+        status.state.update(waiting={}, restoring={})
         shared.save_record(state_file(project), status.state)
 
 
@@ -329,6 +366,40 @@ def named_files(text: str, project: Path) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+GAPS, QUOTES = " \t\r\n,，、。；;", "「」『』()（）`'\""
+DONT = re.compile(r"(不要|別|不可以?|不能)(動|改|碰)\s*($|[，。,.、；;!！])")
+NEW_TEST = re.compile(r"tests/[^\s,，、。；;「」『』()（）`'\"]+\.[A-Za-z0-9]+(?=$|[\s,，、。；;「」『』()（）`'\"])")
+
+
+def names_to_undo(text: str, project: Path, stopped: list[str]) -> tuple[list[str], str]:
+    """已經停下來時，關鍵字後面寫的檔名：回傳（檔名, 從哪裡開始看不懂）。
+    先和停下來的檔案、現有的測試檔一個字一個字比對，所以檔名有空白、括號、沒有副檔名、已經刪掉都認得。"""
+    text, found, meant = text.replace("\\", "/"), [], {}
+    for path in dict.fromkeys([*stopped, *test_files(project)]):
+        for typed in (path, path.rsplit("/", 1)[-1]):        # 完整的路徑，或只寫檔名
+            meant.setdefault(typed, []).append(path)
+    longest = sorted(meant, key=len, reverse=True)
+    while text := text.lstrip(GAPS):
+        word = ""
+        for start in (text, text.lstrip(QUOTES).removeprefix("./")):         # 先照原樣看：檔名自己可能就是引號開頭
+            new = NEW_TEST.match(start)
+            word = next((name for name in longest if begins(start, name)), new[0] if new and ".." not in new[0] else "")
+            if word:
+                break
+        if word:
+            found += meant.get(word, [word])
+            text = start[len(word):].lstrip(QUOTES)
+        elif re.match(r"[和與及跟]\s", text):
+            text = text[1:]
+        else:                                # 「tests/b.py 不要動」：看不出要改回哪些，一個都不開放
+            return [] if DONT.match(text) else list(dict.fromkeys(found)), text
+    return list(dict.fromkeys(found)), ""
+
+
+def begins(text: str, name: str) -> bool:
+    return text.startswith(name) and (text[len(name):][:1] or " ") in GAPS + QUOTES
+
+
 def risky_rules(project: Path) -> list[str]:
     try:
         settings = json.loads((project / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
@@ -338,17 +409,48 @@ def risky_rules(project: Path) -> list[str]:
     return [r for r in allow if isinstance(r, str) and re.match(r"(Bash|PowerShell)\(", r) and SCRIPT.search(r)]
 
 
+def unlock_stopped(prompt: str, project: Path, status: Status) -> tuple[list[str] | None, str]:
+    """已經停下來時打了「#解鎖測試」：只有單獨打、或和 #同意關卡 連著打才算同意；寫出檔名是要還原。
+    回傳（解鎖哪些檔案，None 代表不解鎖, 給使用者的通知）。"""
+    found, rest = shared.keywords(prompt)
+    files, unread = names_to_undo(rest, project, status.files)
+    unread = unread.split("\n", 1)[0][:40]
+    if not files and not unread:
+        extra = shared.RESTORE if shared.RESTORE in found else ""
+        if not extra and not shared.PASTED.search(prompt):
+            note = agree(project, status)
+            return ([] if note.startswith("✅") else None), note
+        what = f"還有「{extra}」" if extra else "還有貼上的內容"
+    else:
+        what = f"的「{unread}」看不懂，不是測試檔的檔名"
+    late = [k for k in (shared.AGREE, shared.RESTORE) if k in rest]
+    order = (f"\n「{late[0]}」沒有算進去：請放在最前面，例如「{late[0]} {KEYWORD} 檔名」。" if late and unread else "")
+    if status.state.get("lost"):
+        return None, "⚠️ 這次不算同意，也沒有解鎖：測試鎖的紀錄壞了，不知道原本的內容，沒辦法只還原幾個檔案。" + order
+    if not files:
+        return None, f"⚠️ 這次不算同意，也沒有解鎖：關鍵字後面{what}。請照下面教的那一行打。" + order
+    undo(project, status, files)
+    return files, (f"⚠️ 後面{what}，所以沒有算進去。" if unread else "") + order
+
+
 def on_prompt(event: dict, project: Path) -> dict | None:
     notes, context = [], []
     status = review(project)
+    notice = status.notice
     if (state_dir(project) / "unlocked").exists():          # 上一輪沒有正常結束（例如被中斷）：先鎖回
         notes.append(relock(project, status, "上一輪結束時沒有鎖回，這一則訊息開始時補鎖"))
+        status = review(project)
     forget_waiting(project, status)
     found, rest = shared.keywords(event.get("prompt") or "")
-    if KEYWORD in found:
-        files = named_files(rest, project)
-        if status.problem and not files:
-            notes.append(agree(project, status))
+    files = named_files(rest, project) if KEYWORD in found else None
+    if status.problem and KEYWORD in found:
+        files, note = unlock_stopped(event["prompt"], project, status)
+        notes += [note] if note else []
+        if status.state.get("restoring"):
+            context.append("使用者不要這些檔案現在的內容，請改回原本的內容（在 .claude/test-lock/baseline.json；"
+                           "那裡沒有的檔案就刪掉）：" + "、".join(status.state["restoring"]) +
+                           "。規格或關卡也要改回來的話，先改規格和關卡，再改測試檔。")
+    if files is not None:
         shared.save_record(state_dir(project) / "unlocked", {"files": files, "at": datetime.now().isoformat()})
         listing = "、".join(files) if files else "沒有寫檔名，所以每個測試檔要改之前都會問你"
         notes.append(f"🔓 已解鎖 tests/，只限這一輪：{listing}。其他測試檔要改之前會問你。"
@@ -360,7 +462,7 @@ def on_prompt(event: dict, project: Path) -> dict | None:
         notes.append("⚠️ 個人設定（.claude/settings.local.json）裡有「一律允許」執行腳本的規則：\n" + listing +
                      "\n腳本的內容可以隨時被改掉，執行時不會再問你。建議把這幾條規則刪掉。")
         context.append("個人設定裡有「一律允許」執行腳本的規則，不可以拿來做需要使用者確認的事：\n" + listing)
-    notice, status = status.notice, review(project)          # 解鎖或同意以後再看一次
+    status = review(project)                 # 解鎖或同意以後再看一次
     if status.problem:
         notes.append("⛔ 測試鎖：" + warn(project, status))
         context.append("測試檔有沒經過使用者同意的內容，修改會被擋住，不要繞過。\n" + notes[-1])
@@ -372,10 +474,12 @@ def on_prompt(event: dict, project: Path) -> dict | None:
 # ---- 這一輪結束 ----
 
 def relock(project: Path, status: Status, note: str = "") -> str:
-    """鎖回，存下這一輪改了什麼。沒經過同意的修改（status.files）不記，繼續停著。"""
+    """鎖回，存下這一輪改了什麼。沒經過同意的修改、還沒還原的檔案不記，繼續停著。"""
     before, now = load_baseline(project) or {}, tests_now(project)
-    now = {name: text for name, text in now.items() if name not in status.files}
-    now |= {name: before[name] for name in status.files if name in before}
+    left, result = undone(project, status)
+    stays = [*status.files, *left]
+    now = {name: text for name, text in now.items() if name not in stays}
+    now |= {name: before[name] for name in stays if name in before}
     lines = changed_files(before, now)
     diff = []
     for name in sorted(before.keys() | now.keys()):
@@ -387,18 +491,21 @@ def relock(project: Path, status: Status, note: str = "") -> str:
     save_baseline(project, now)
     (state_dir(project) / "unlocked").unlink()
     summary = ("這一輪改了：\n" + "\n".join(lines)) if lines else "這一輪沒有改 tests/。"
+    summary = summary + result if lines or not result else result.strip()
     return f"🔒 已自動鎖回 tests/。{note}\n{summary}\n改了什麼存在 {saved.relative_to(project).as_posix()}"
 
 
 def on_stop(project: Path) -> dict | None:
     status, notes = review(project), []
+    notice = status.notice
     if (state_dir(project) / "unlocked").exists():
         notes.append(relock(project, status))
+        status = review(project)             # 還沒還原的檔案，鎖回以後就會繼續停著
     forget_waiting(project, status)
     if status.problem:                       # 沒處理之前，每一輪結束都會再提醒
         notes.append("⛔ 測試鎖：" + warn(project, status))
-    elif status.notice:
-        notes.append(status.notice)
+    elif notice:
+        notes.append(notice)
     return {"systemMessage": "\n\n".join(notes)} if notes else None
 
 

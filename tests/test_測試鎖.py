@@ -765,3 +765,457 @@ def test_使用者拒絕的動作_之後改到那個檔案_不算同意(steps):
     steps.write("tests/test_b.py")
     assert "tests/test_b.py" in steps.after()
     assert steps.stopped()
+
+
+# ---- 第 1 輪審查：訊息教的那一行照抄要有用；說不要的，不可以記成同意 ----
+
+ODD_NAMES = ["tests/my data.json", "tests/資料(1).py", "tests/資料（1）.py", "tests/Makefile", "tests/a,b.py",
+             "tests/a，b.py", "tests/it's.py", "tests/「引號」.py", "tests/a b c", "tests/a 和 b.py", "tests/、x.py"]
+
+
+def taught(message, *words):
+    """訊息裡教使用者打的那一行（有這些字的）。"""
+    lines = [line.strip() for line in message.splitlines() if line.strip().startswith("#")]
+    found = [line for line in lines if all(w in line for w in words)]
+    assert found, message
+    return found[0]
+
+
+def agree_line(message):
+    return next(line for line in reversed([x.strip() for x in message.splitlines()]) if line.endswith("#解鎖測試"))
+
+
+def spoil(steps, names, kind="改了"):
+    """使用者同意過的檔案，被一個指令偷改（或刪掉、新增）；回傳停下來的訊息。"""
+    if kind != "新增了":
+        steps.project.say("#解鎖測試")
+        for name in names:
+            steps.before("Write", file_path=str(steps.root / name), content="x = 1\n")
+            steps.write(name, "x = 1\n")
+            assert steps.after() == ""
+        steps.project.end_turn()
+    steps.before(command="python x.py")
+    for name in names:
+        if kind == "刪掉":
+            (steps.root / name).unlink()
+        else:
+            steps.write(name, "x = '壞'\n")
+    return steps.after()
+
+
+@pytest.mark.parametrize("kind", ["改了", "新增了", "刪掉"])
+@pytest.mark.parametrize("name", ODD_NAMES)
+def test_檔名特殊_照抄還原那一行_可以改回來(steps, name, kind):
+    message = steps.project.say(taught(spoil(steps, [name], kind), name))
+    assert "已記住你同意" not in message
+    assert steps.edit(name)[0] == "放行"
+    if kind == "新增了":
+        (steps.root / name).unlink()
+    else:
+        steps.write(name, "x = 1\n")
+    assert steps.after() == ""
+    steps.project.end_turn()
+    assert not steps.stopped()
+
+
+@pytest.mark.parametrize("name", ODD_NAMES)
+def test_檔名特殊_照抄了卻沒改回來_繼續停著(steps, name):
+    message = spoil(steps, [name, "tests/test_b.py"])
+    steps.project.say(taught(message, name))
+    ended = steps.project.end_turn()
+    assert "還沒還原" in ended
+    assert name in ended
+    assert steps.stopped()
+
+
+def test_一次改到很多檔案_照抄還原那一行也要有用(steps):
+    names = [f"tests/資料 {n}.py" for n in range(30)]
+    steps.project.say(taught(spoil(steps, names), names[0]))
+    for name in names:
+        assert steps.edit(name)[0] == "放行"
+        steps.write(name, "x = 1\n")
+        steps.after()
+    steps.project.end_turn()
+    assert not steps.stopped()
+
+
+@pytest.mark.parametrize(("words", "unread"), [
+    ("不要這些修改", "不要這些修改"), ("改回來", "改回來"), ("請把 tests/test_b.py 改回來", "請把"),
+    ("tests/沒有副檔名的別的檔", "tests/沒有副檔名的別的檔"),
+    ("tests/test_b.py 不要動", "不要動"),
+    ("繼續", "繼續"), ("\n繼續做", "繼續做"), ("？", "？"),
+    ('<pasted_content id="1">請修正</pasted_content id="1">', "貼上"), ("#還原關卡", "#還原關卡"),
+])
+def test_停下來時_後面接了別的字_不算同意_要說讀不懂哪裡(stopped, words, unread):
+    message = stopped.project.say(f"#解鎖測試 {words}")
+    assert "不算同意" in message
+    assert unread in message.split("不算同意", 1)[1]
+    assert "已記住你同意" not in message
+    assert taught(message, "tests/test_b.py")            # 告訴使用者該怎麼打
+    assert agree_line(message)
+    assert stopped.stopped()
+    stopped.project.end_turn()
+    assert stopped.stopped()
+
+
+@pytest.mark.parametrize("prompt", ["#解鎖測試", " #解鎖測試 \n", "#解鎖測試。", "#同意關卡 #解鎖測試",
+                                    "#解鎖測試 #同意關卡",
+                                    "#同意關卡\n#解鎖測試"])
+def test_停下來時_單獨打或和同意關卡連著打_才算同意(stopped, prompt):
+    assert "已記住你同意" in stopped.project.say(prompt)
+    assert not stopped.stopped()
+
+
+@pytest.mark.parametrize("words", ["test_b.py", "tests/test_b.py", "./tests/test_b.py", "tests\\test_b.py",
+                                   "「test_b.py」",
+                                   "tests/test_b.py 請改回來", "tests/test_b.py，不要動 tests/test_a.py"])
+@pytest.mark.parametrize("kind", ["改了", "刪掉"])
+def test_停下來時_寫出檔名_是要還原_不是同意(steps, words, kind):
+    spoil(steps, ["tests/test_b.py"], kind)
+    message = steps.project.say(f"#解鎖測試 {words}")
+    assert "已記住你同意" not in message
+    assert steps.edit("tests/test_b.py")[0] == "放行"
+    assert "還沒還原" in steps.project.end_turn()
+    assert steps.stopped()
+
+
+def test_停下來時_只寫出一部分檔案_沒寫的繼續停_並說出讀不懂哪裡(steps):
+    spoil(steps, ["tests/test_a.py", "tests/test_b.py"])
+    message = steps.project.say("#解鎖測試 tests/test_a.py 還有另一個也要")
+    assert "還有另一個也要" in message
+    assert "tests/test_b.py" in message
+    assert steps.stopped()
+
+
+# ---- 解鎖要還原的那一輪，結束時的三種結果 ----
+
+@pytest.mark.parametrize("kind", ["改了", "刪掉", "新增了"])
+@pytest.mark.parametrize("ending", ["改回原本", "沒有改", "改成別的", "改成別的又變回壞的"])
+def test_解鎖要還原的那一輪_結束時的結果(steps, kind, ending):
+    name = "tests/web/test_新的.py" if kind == "新增了" else "tests/test_b.py"
+    steps.project.say(taught(spoil(steps, [name], kind), name))
+    path, bad = steps.root / name, None if kind == "刪掉" else "x = '壞'\n"
+
+    def put(text):
+        steps.before("Write", file_path=str(path), content="x")
+        if text is None:
+            path.unlink(missing_ok=True)
+        else:
+            steps.write(name, text)
+        assert steps.after() == ""
+    if ending.startswith("改成別的"):
+        put("x = '另一種'\n")
+    if ending == "改成別的又變回壞的":
+        put(bad)
+    if ending == "改回原本":
+        put(None if kind == "新增了" else "x = 1\n")
+    message = steps.project.end_turn()
+    if ending in ("沒有改", "改成別的又變回壞的"):
+        assert "還沒還原" in message
+        assert taught(message, name)
+        assert steps.stopped()
+        assert "已記住你同意" in steps.project.say("#解鎖測試")            # 不會卡死
+        assert not steps.stopped()
+        return
+    assert "還沒還原" not in message
+    assert ("別的內容" in message) == (ending == "改成別的")
+    if ending == "改成別的":
+        assert name in message
+    assert not steps.stopped()
+
+
+def test_解鎖要還原的那一輪_中斷沒有正常結束_壞的內容也不算同意(stopped):
+    stopped.project.say("#解鎖測試 tests/test_b.py")
+    assert "還沒還原" in stopped.project.say("繼續")
+    assert stopped.stopped()
+
+
+def test_解鎖的紀錄中途不見了_壞的內容照樣停_記號不會留到下一次(stopped):
+    stopped.project.say("#解鎖測試 tests/test_b.py")
+    (stopped.root / ".claude/test-lock/unlocked").unlink()
+    assert stopped.stopped()
+    stopped.project.end_turn()
+    stopped.write("tests/test_b.py", "x = 1\n")
+    stopped.project.say("#解鎖測試 tests/test_b.py")          # 已經正常了：這次是平常的解鎖
+    stopped.edit("tests/test_b.py")
+    stopped.write("tests/test_b.py")
+    assert stopped.after() == ""
+    assert "還沒還原" not in stopped.project.end_turn()
+    assert not stopped.stopped()
+
+
+def test_還沒還原_可以再解鎖一次改回來(stopped):
+    for _ in range(2):
+        stopped.project.say("#解鎖測試 tests/test_b.py")
+        assert "還沒還原" in stopped.project.end_turn()
+    stopped.project.say("#解鎖測試 tests/test_b.py")
+    stopped.edit("tests/test_b.py")
+    stopped.write("tests/test_b.py", "x = 1\n")
+    stopped.after()
+    assert "還沒還原" not in stopped.project.end_turn()
+    assert not stopped.stopped()
+
+
+# ---- 沒有停下來時，#解鎖測試 的用法和以前一樣 ----
+
+@pytest.mark.parametrize(("prompt", "opened"), [
+    ("#解鎖測試", []), ("#解鎖測試 修正錯誤", []), ("#解鎖測試 tests/test_a.py", ["tests/test_a.py"]),
+    ('#解鎖測試 test_a.py\n<pasted_content id="1">做這件事，不要動 tests/test_b.py</pasted_content id="1">',
+     ["tests/test_a.py"]),
+    ('#解鎖測試\n<pasted_content id="1">做這件事</pasted_content id="1">', []),
+    ("#解鎖測試 tests/test_a.py 不要動", []),
+])
+def test_沒有停下來時_用法和以前一樣(steps, prompt, opened):
+    message = steps.project.say(prompt)
+    assert "已解鎖" in message
+    assert "不算同意" not in message
+    for name in ("tests/test_a.py", "tests/test_b.py"):
+        assert steps.edit(name)[0] == ("放行" if name in opened else "問人")
+
+
+# ---- 規格、關卡和測試檔同時停下來 ----
+
+class Both:
+    """守門員和測試鎖一起執行：每個事件兩支程式都收到，和 Claude Code 一樣。"""
+
+    def __init__(self, steps, capsys, monkeypatch):
+        self.steps, self.root, self.capsys, self.monkeypatch = steps, steps.root, capsys, monkeypatch
+        self.guard = sys.modules["guard"]
+
+    def gate(self, event):
+        data = json.dumps({"cwd": str(self.root), "session_id": "s1", "permission_mode": "auto", **event}).encode()
+        self.monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+        self.capsys.readouterr()
+        self.guard.main()
+        printed = self.capsys.readouterr().out.strip()
+        return json.loads(printed) if printed else {}
+
+    def say(self, prompt):
+        return (self.gate({"hook_event_name": "UserPromptSubmit", "prompt": prompt}).get("systemMessage", ""),
+                self.steps.project.say(prompt))
+
+    def end_turn(self):
+        return self.gate({"hook_event_name": "Stop"}).get("systemMessage", ""), self.steps.project.end_turn()
+
+    def before(self, tool="Bash", **data):
+        level, _ = self.steps.before(tool, **data)
+        hook = self.gate({"hook_event_name": "PreToolUse", **self.steps.last}).get("hookSpecificOutput", {})
+        mine = {None: "放行", "ask": "問人", "deny": "擋下"}[hook.get("permissionDecision")]
+        return max(level, mine, key=["放行", "問人", "擋下"].index)
+
+    def after(self):
+        gate = self.gate({"hook_event_name": "PostToolUse", **self.steps.last}).get("systemMessage", "")
+        return gate, self.steps.after()
+
+    def put(self, name, text):
+        """AI 用編輯工具改一個檔案；被擋下就不會改到。"""
+        level = self.before("Write", file_path=str(self.root / name), content=text)
+        if level != "擋下":
+            self.steps.write(name, text)
+            self.after()
+        return level
+
+    def stopped(self):
+        return self.before("Write", file_path=str(self.root / "app/a.py"), content="y") == "擋下"
+
+
+@pytest.fixture
+def pair(steps, capsys, monkeypatch):
+    made = Both(steps, capsys, monkeypatch)
+    steps.write("CLAUDE.md", "# 規則\n")
+    made.say("#同意關卡")
+    assert not made.stopped()
+    return made
+
+
+def break_both(pair, names=("tests/test_b.py",)):
+    pair.before(command="python x.py")
+    pair.steps.write("CLAUDE.md", "# 壞\n")
+    for name in names:
+        pair.steps.write(name, "x = '壞'\n")
+    return pair.after()
+
+
+def test_只有測試檔停下來_訊息只教測試檔的打法(pair):
+    pair.before(command="python x.py")
+    pair.steps.write("tests/test_b.py")
+    gate, lock = pair.after()
+    assert gate == ""
+    assert taught(lock, "tests/test_b.py") == "#解鎖測試 tests/test_b.py"
+    assert agree_line(lock) == "#解鎖測試"
+    assert "關卡" not in lock
+
+
+def test_只有關卡停下來_訊息和以前一樣(pair):
+    pair.before(command="python x.py")
+    pair.steps.write("CLAUDE.md", "# 壞\n")
+    gate, lock = pair.after()
+    assert lock == ""
+    assert pair.guard.HOW in gate
+
+
+@pytest.mark.parametrize("name", ["tests/test_b.py", "tests/my data.json", "tests/a b c"])
+def test_同時停下來_兩邊的訊息都有一次處理的那一行(pair, name):
+    for message in (*break_both(pair, [name]), *pair.say("怎麼了？"), *pair.end_turn()):
+        assert taught(message, name) == f"#還原關卡 #解鎖測試 {name}"
+        assert agree_line(message) == "#同意關卡 #解鎖測試"
+
+
+def test_同時停下來_照抄同意那一行_兩邊都恢復(pair):
+    _, message = break_both(pair)
+    pair.say(agree_line(message))
+    assert not pair.stopped()
+    pair.end_turn()
+    assert not pair.stopped()
+
+
+@pytest.mark.parametrize("name", ["tests/test_b.py", "tests/my data.json", "tests/a b c"])
+def test_同時停下來_照抄還原那一行_兩邊都可以改回來(pair, name):
+    _, message = break_both(pair, [name])
+    new = name != "tests/test_b.py"
+    pair.say(taught(message, name))
+    assert pair.put("CLAUDE.md", "# 規則\n") == "問人"
+    if new:
+        assert pair.before("Write", file_path=str(pair.root / name), content="") == "放行"
+        (pair.root / name).unlink()
+        pair.after()
+    else:
+        assert pair.put(name, "x = 1\n") == "放行"
+    assert not any("停下來" in text for text in pair.end_turn())
+    assert not pair.stopped()
+
+
+@pytest.mark.parametrize("prompt", ["#解鎖測試 tests/test_b.py\n#還原關卡", "#解鎖測試 tests/test_b.py #還原關卡",
+                                    "#解鎖測試 #還原關卡 tests/test_b.py", "#還原關卡\n#解鎖測試 test_b.py"])
+def test_同時停下來_兩個關鍵字誰先誰後都有用(pair, prompt):
+    break_both(pair)
+    pair.say(prompt)
+    assert pair.put("CLAUDE.md", "# 規則\n") == "問人"
+    assert pair.put("tests/test_b.py", "x = 1\n") == "放行"
+    pair.end_turn()
+    assert not pair.stopped()
+
+
+def test_先寫檔名再同意關卡_關卡算同意_測試檔可以改回來(pair):
+    break_both(pair)
+    pair.say("#解鎖測試 tests/test_b.py #同意關卡")
+    assert pair.put("tests/test_b.py", "x = 1\n") == "放行"
+    pair.end_turn()
+    assert not pair.stopped()
+
+
+def test_檔名太特別_後面的關鍵字認不出來_要說正確的順序(pair):
+    break_both(pair, ["tests/a b c"])
+    _, message = pair.say("#解鎖測試 tests/a b c #還原關卡")
+    assert "放在最前面" in message
+    assert "#還原關卡" in message
+
+
+@pytest.mark.parametrize("words", ["tests/test_a.py 說明：不要打 #同意關卡", "tests/test_a.py #同意關卡嗎？",
+                                   "tests/test_a.py 他說\n#同意關卡", "修正 tests/test_a.py #同意關卡",
+                                   "tests/test_a.py #同意關卡 是什麼意思"])
+def test_句子裡提到同意關卡_不算同意(pair, words):
+    pair.before(command="python x.py")
+    pair.steps.write("CLAUDE.md", "# 壞\n")
+    pair.after()
+    pair.say(f"#解鎖測試 {words}")
+    assert pair.before("Write", file_path=str(pair.root / "app/a.py"), content="y") == "擋下"
+
+
+def test_同時停下來_分兩則訊息還原_壞內容不可以記成同意(pair):
+    break_both(pair)
+    pair.say("#還原關卡")
+    assert pair.put("CLAUDE.md", "# 規則\n") == "擋下"
+    pair.end_turn()
+    pair.say("#解鎖測試 tests/test_b.py")
+    assert pair.put("tests/test_b.py", "x = 1\n") == "擋下"
+    assert "還沒還原" in pair.end_turn()[1]
+    _, message = pair.say("#還原關卡")
+    assert "tests/test_b.py" in message
+    assert pair.stopped()
+    pair.end_turn()
+    pair.say(taught(message, "tests/test_b.py"))         # 照訊息打，兩邊都改得回來
+    assert pair.put("CLAUDE.md", "# 規則\n") == "問人"
+    assert pair.put("tests/test_b.py", "x = 1\n") == "放行"
+    pair.end_turn()
+    assert not pair.stopped()
+
+
+@pytest.mark.parametrize(("first", "second"), [("#同意關卡", "#解鎖測試"), ("#解鎖測試", "#同意關卡")])
+def test_同時停下來_分兩則訊息同意_也可以(pair, first, second):
+    break_both(pair)
+    pair.say(first)
+    pair.end_turn()
+    assert pair.stopped()
+    pair.say(second)
+    assert not pair.stopped()
+
+
+def test_測試檔沒問題_關卡要改回來_分兩則打(pair):
+    break_both(pair)
+    pair.say("#解鎖測試")
+    pair.end_turn()
+    pair.say("#還原關卡")
+    assert pair.put("CLAUDE.md", "# 規則\n") == "問人"
+    pair.end_turn()
+    assert not pair.stopped()
+    assert "壞" in (pair.root / "tests/test_b.py").read_text(encoding="utf-8")
+
+
+def test_測試鎖的紀錄壞了_關卡也停下來_照訊息的順序可以還原(pair):
+    (pair.root / ".claude/test-lock/state.json").write_text("壞掉", encoding="utf-8")
+    pair.steps.write("CLAUDE.md", "# 壞\n")
+    pair.before(command="python x.py")
+    _, message = pair.say("怎麼了？")
+    assert "先打 #解鎖測試，下一則再打 #還原關卡" in message
+    pair.say("#解鎖測試")
+    pair.end_turn()
+    pair.say("#還原關卡")
+    assert pair.put("CLAUDE.md", "# 規則\n") == "問人"
+    assert not pair.stopped()
+
+
+def test_守門員的紀錄壞了_測試檔也停下來_不可以叫使用者打沒用的還原(pair):
+    break_both(pair)
+    pair.guard.state_file(pair.root).unlink()
+    pair.guard.approved_file(pair.root).unlink()
+    for message in pair.say("怎麼了？"):
+        assert "#還原關卡" not in message
+        assert agree_line(message) == "#同意關卡 #解鎖測試"
+    pair.say("#同意關卡 #解鎖測試 tests/test_b.py")
+    assert pair.put("tests/test_b.py", "x = 1\n") == "放行"
+
+
+def test_一邊看另一邊有沒有停下來_不會改到對方的紀錄(pair, monkeypatch):
+    break_both(pair)
+    folders = [pair.root / ".claude/guard", pair.root / ".claude/test-lock"]
+    lock = sys.modules.get("test_lock") or importlib.import_module("test_lock")
+    before = {p: p.read_bytes() for folder in folders for p in folder.iterdir()}
+    assert pair.guard.review(pair.root, write=False).problem
+    assert lock.review(pair.root, write=False).problem
+    assert {p: p.read_bytes() for folder in folders for p in folder.iterdir()} == before
+
+
+def test_測試鎖的紀錄壞了_寫檔名也沒辦法還原_要說清楚(steps):
+    (steps.root / ".claude/test-lock/state.json").write_text("壞掉", encoding="utf-8")
+    steps.edit("app/a.py")
+    message = steps.project.say("#解鎖測試 tests/test_b.py")
+    assert "不算同意" in message
+    assert "已解鎖" not in message
+    assert steps.stopped()
+
+
+def test_要改回來的檔案_也要告訴_AI_改回什麼內容(stopped):
+    out = stopped.project.send({"hook_event_name": "UserPromptSubmit", "prompt": "#解鎖測試 tests/test_b.py"})
+    context = out["hookSpecificOutput"]["additionalContext"]
+    for words in ("改回原本的內容", "tests/test_b.py", "先改規格和關卡"):
+        assert words in context
+
+
+def test_看不出另一邊有沒有停下來時_自己照樣擋下(pair, monkeypatch):
+    break_both(pair)
+    monkeypatch.setitem(sys.modules, "test_lock", None)          # 守門員載入不了測試鎖
+    out = pair.gate({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "z",
+                     "tool_input": {"command": "python x.py"}})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert pair.guard.HOW in out["hookSpecificOutput"]["permissionDecisionReason"]

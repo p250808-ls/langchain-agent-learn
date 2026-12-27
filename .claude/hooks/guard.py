@@ -48,6 +48,7 @@ from shared import (
     OK,
     RESTORE,
     SHELLS,
+    UNLOCK_TESTS,
     BadRecord,
     Scope,
     as_written,
@@ -771,8 +772,8 @@ class Status:
     notice: str = ""
 
 
-def review(project: Path) -> Status:
-    """比對現在的內容和使用者同意過的版本。"""
+def review(project: Path, write: bool = True) -> Status:
+    """比對現在的內容和使用者同意過的版本。write=False：只看，不改紀錄（給測試鎖查另一邊有沒有停下來）。"""
     status = Status(snapshot(project))
     try:
         versions, state = load_record(approved_file(project)), load_record(state_file(project))
@@ -789,7 +790,7 @@ def review(project: Path) -> Status:
     changed = differences(before if before is not None else versions, status.now)
     changed = changed if before is not None else sorted(versions.keys() | status.now.keys())
     if not changed:
-        if (status.state.get("head"), status.state.get("steps")) != (head, len(head_steps(project))):
+        if write and (status.state.get("head"), status.state.get("steps")) != (head, len(head_steps(project))):
             keep(project, status, head)
         return status
     known = all(status.now.get(p, ABSENT) in versions.get(p, []) for p in changed)
@@ -797,7 +798,8 @@ def review(project: Path) -> Status:
             and moved_by_git(project, changed, before, status.state.get("steps", 0))):
         listing = names([p if p in status.now else f"{p}（這個分支沒有）" for p in changed])
         status.notice = f"ℹ️ 切換或合併了分支，這些規格或關卡檔案跟著變；都是你同意過的版本，已放行：{listing}。"
-        keep(project, status, head)
+        if write:
+            keep(project, status, head)
     else:
         status.problem = "這些規格或關卡檔案變了，而且沒有經過你同意：\n" + describe(before or {}, status.now)
     return status
@@ -839,13 +841,39 @@ HOW = ("怎麼辦（請使用者自己打在訊息最開頭，貼上的不算）
        "- 不知道是誰改的 → 直接問 AI；AI 現在還是可以查看檔案。")
 
 
+def how_both(files: list[str], gates: bool, tests: bool) -> str:
+    """規格或關卡、測試檔同時停下來：一行處理兩邊。gates、tests 是兩邊的紀錄還在不在；不在就沒辦法還原。"""
+    typed = f"{UNLOCK_TESTS} {' '.join(files)}"
+    if gates and tests:
+        back = f"- 兩邊都不要這些修改，這一輪開放 AI 改回來 → 照打這一行：\n  {RESTORE} {typed}\n"
+    elif tests:
+        back = ("- 規格和關卡沒有可以對照的紀錄，沒辦法還原 → 先請 AI 用 git 比對給你看\n"
+                f"- 測試檔不要這些修改，規格和關卡沒問題 → 照打這一行：\n  {AGREE} {typed}\n")
+    else:
+        back = "- 測試檔沒有可以對照的紀錄，沒辦法還原 → 先請 AI 用 git 比對給你看\n" + (
+            f"- 測試檔沒問題，只把規格和關卡改回來 → 先打 {UNLOCK_TESTS}，下一則再打 {RESTORE}\n" if gates else "")
+    return ("怎麼辦（規格或關卡、測試檔同時停下來，要一次處理兩邊；請使用者自己打在訊息最開頭，貼上的不算）：\n" + back
+            + f"- 兩邊的內容沒問題，都記住現在的樣子 → 只打這一行，後面不要接別的字：\n  {AGREE} {UNLOCK_TESTS}\n"
+            "- 只有一邊沒問題，或不知道是誰改的 → 直接問 AI；AI 現在還是可以查看檔案。")
+
+
+def how(project: Path, status: Status) -> str:
+    """怎麼辦：只有規格或關卡停下來，還是測試檔也停下來。"""
+    try:
+        import test_lock  # 測試鎖會載入守門員，所以只能在這裡才載入
+        tests = test_lock.review(project, write=False)
+    except Exception:  # noqa: BLE001 — 看不出測試鎖有沒有停下來，也要照樣擋下，只是少說一邊
+        return HOW
+    return how_both(tests.files, bool(status.state), not tests.state.get("lost")) if tests.problem else HOW
+
+
 def warn(project: Path, status: Status) -> str:
     """告訴使用者哪裡不對，並記下「使用者看到的是哪一個版本」：之後又被改掉的話，#同意關卡 不算數。"""
     shown = seal(status.now)
     if status.state and status.state.get("shown") != shown:
         status.state = {**status.state, "shown": shown}
         save_record(state_file(project), status.state)
-    return status.problem + "\n" + HOW
+    return status.problem + "\n" + how(project, status)
 
 
 def on_prompt(event: dict, project: Path) -> dict | None:
@@ -868,7 +896,8 @@ def on_prompt(event: dict, project: Path) -> dict | None:
         return tell("UserPromptSubmit", "✅ 目前的規格和關卡都是你同意過的版本，守門員正常運作，不用做其他事。", "")
     if RESTORE in found:
         if not status.state:
-            return tell("UserPromptSubmit", "⚠️ 沒有可以對照的紀錄，沒辦法還原。\n" + status.problem + "\n" + HOW, "")
+            text = "⚠️ 沒有可以對照的紀錄，沒辦法還原。\n" + status.problem + "\n" + how(project, status)
+            return tell("UserPromptSubmit", text, "")
         status.state = {**status.state, "restoring": True}
         save_record(state_file(project), status.state)
         return tell("UserPromptSubmit", "↩️ 這一輪開放 AI 把下面的檔案改回來，每個檔案仍會跳視窗：\n" + status.problem,
