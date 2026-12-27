@@ -1818,10 +1818,12 @@ def test_指令失敗_沒改到規格或關卡_不會停(project):
     assert project.edit("app/a.py")[0] == "放行"
 
 
-def test_使用者在視窗同意的修改_就算動作失敗_也算同意過(project):
+def test_使用者在視窗同意的修改_動作失敗但已經改到_停一次_看過再同意才算(project):
     assert project.edit("CLAUDE.md", "規則", "新規則")[0] == "問人"
     project.write("CLAUDE.md", "# 新規則\n")
-    assert failed(project) == {}
+    assert "CLAUDE.md" in failed(project)["systemMessage"]
+    assert project.edit("app/a.py")[0] == "擋下"
+    assert "已記住你同意" in project.say("#同意關卡")
     assert project.edit("app/a.py")[0] == "放行"
 
 
@@ -1908,3 +1910,54 @@ def test_說明有寫測試檔停下來時怎麼辦():
     section = text.split("## 守門員故障或誤擋時", 1)[1].split("\n## ", 1)[0]
     for words in ("測試檔", "#解鎖測試 檔名", "內容沒問題"):
         assert words in section
+
+
+# ---- 二十六、動作失敗時，一律不把內容記成同意 ----
+
+def test_還原的那一輪_在視窗同意但寫入失敗_檔案沒變_繼續停著也要列出來(restoring):
+    assert restoring.edit("CLAUDE.md", "# 被改掉", "# 規則")[0] == "問人"
+    assert "CLAUDE.md" in failed(restoring)["systemMessage"]
+    assert restoring.edit("app/a.py")[0] == "擋下"
+    assert "CLAUDE.md" in restoring.end_turn()
+    assert "CLAUDE.md" in restoring.say("繼續")
+    assert restoring.edit("app/a.py")[0] == "擋下"
+
+
+def test_還原的那一輪_寫入失敗以後_再試一次成功_恢復正常(restoring):
+    restoring.edit("CLAUDE.md", "# 被改掉", "# 規則")
+    failed(restoring)
+    assert restoring.edit("CLAUDE.md", "# 被改掉", "# 規則")[0] == "問人"
+    restoring.write("CLAUDE.md", FILES["CLAUDE.md"])
+    assert "停下來" not in restoring.done()
+    restoring.end_turn()
+    assert restoring.edit("app/a.py")[0] == "放行"
+    restoring.write("CLAUDE.md", "# 被改掉\n")                  # 不要的內容從頭到尾都沒有算同意過
+    assert restoring.edit("app/a.py")[0] == "擋下"
+
+
+def test_還原的那一輪_動作失敗但檔案已經是原本的內容_恢復正常(restoring):
+    assert restoring.edit("CLAUDE.md", "# 被改掉", "# 規則")[0] == "問人"
+    restoring.write("CLAUDE.md", FILES["CLAUDE.md"])
+    assert failed(restoring) == {}
+    assert restoring.end_turn() == ""
+    assert restoring.edit("app/a.py")[0] == "放行"
+
+
+def test_視窗開著時檔案被別的程式改掉_動作失敗_不算同意(project):
+    assert project.edit("CLAUDE.md", "規則", "新規則")[0] == "問人"
+    project.write("CLAUDE.md", "# 別的程式改的\n")
+    assert "CLAUDE.md" in failed(project)["systemMessage"]
+    assert project.edit("app/a.py")[0] == "擋下"
+
+
+def test_使用者在視窗同意的修改_動作失敗而且檔案沒變_不會停(project):
+    assert project.edit("CLAUDE.md", "規則", "新規則")[0] == "問人"
+    assert failed(project) == {}
+    assert project.edit("app/a.py")[0] == "放行"
+
+
+def test_使用者在視窗同意的修改_動作成功_算同意過(project):
+    assert project.edit("CLAUDE.md", "規則", "新規則")[0] == "問人"
+    project.write("CLAUDE.md", "# 新規則\n")
+    assert "停下來" not in project.done()
+    assert project.edit("app/a.py")[0] == "放行"

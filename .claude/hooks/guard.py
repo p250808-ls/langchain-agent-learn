@@ -958,7 +958,7 @@ def after(event: dict, project: Path) -> dict | None:
         waiting = {k: v for k, v in status.state["waiting"].items() if k != number}
         status.state = {**status.state, "waiting": waiting}
         agreed = [name for name, digest in promise.items() if digest in ("", status.now.get(name))]
-        if agreed:
+        if agreed and event["hook_event_name"] != "PostToolUseFailure":      # 失敗：檔案裡可能還是使用者不要的內容
             approve(project, status, agreed)
         else:
             save_record(state_file(project), status.state)
