@@ -38,7 +38,8 @@ class Server:
         rules = read_headers(site)
 
         class Handler(SimpleHTTPRequestHandler):
-            extensions_map = SimpleHTTPRequestHandler.extensions_map | {".js": "text/javascript", ".woff2": "font/woff2"}
+            extensions_map = SimpleHTTPRequestHandler.extensions_map | {
+                ".js": "text/javascript", ".woff2": "font/woff2"}
 
             def log_message(self, *args):
                 pass
@@ -118,7 +119,9 @@ class Screen:
                   window.copied = text;
                 }};""")
         self.page = self.context.new_page()
-        self.page.clock.install()
+        if self.copying is not None:    # 時鐘停住，只有 advance() 會往前走；不停住的話，它自己會多走幾毫秒
+            self.page.clock.install(time="2026-01-01T00:00:00")
+            self.page.clock.pause_at("2026-01-01T00:00:01")
         self.page.on("dialog", self._dialog)
 
     def _refuse(self, route):
@@ -155,8 +158,10 @@ class Screen:
         self.page.reload()
 
     def press(self, name):
-        found = self.page.locator("a:visible, button:visible").filter(has_text=re.compile(rf"^\s*{re.escape(name)}\s*$"))
-        found.click()
+        exact = re.compile(rf"^\s*{re.escape(name)}\s*$")
+        self.page.locator("a:visible, button:visible").filter(has_text=exact).click()
+        # 換步驟、看結果時，瀏覽器先改網址，畫面晚一點才換：等網址指到的那一區不再是隱藏的
+        self.page.locator(":target[hidden]").wait_for(state="detached")
 
     def choose(self, letter):
         self.page.locator(".option:visible").nth("ABCD".index(letter)).click()
@@ -195,7 +200,8 @@ class Screen:
     def gives_away(self, chapter, number):
         """畫面上任何透露正確答案的地方：正確方法被標示，或看得到它的說明。"""
         asked = question(chapter, number)
-        marked = [n for n in range(4) if self.page.locator(".option:visible").nth(n).get_attribute("aria-pressed") == "true"]
+        options = self.page.locator(".option:visible")
+        marked = [n for n in range(4) if options.nth(n).get_attribute("aria-pressed") == "true"]
         found = ["正確方法被標示"] if asked["answer"] in marked else []
         text = self.text()
         return found + [t for t in (asked["options"][asked["answer"]]["why"], "○ 可以解決") if t in text]

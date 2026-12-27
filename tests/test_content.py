@@ -1,11 +1,29 @@
-"""app/content.py 的細節（單元測試，由 AI 維護）：規格沒有逐一列出的情況。"""
+"""app/content.py 的細節，和 site/ 是不是最新的（單元測試，由 AI 維護）：規格沒有逐一列出的情況。"""
+import shutil
 from pathlib import Path
 
 import pytest
 
+from app.__main__ import main
 from app.content import ContentError, build, cells, longest_answers, read_sources
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def generated(site):
+    """site/ 裡由程式產生的檔案：全部網頁和 js/text.js。樣式、圖片和其他程式是另外寫的，不比對。"""
+    files = [*site.rglob("*.html"), site / "js/text.js"]
+    return {path.relative_to(site).as_posix(): path.read_bytes() for path in files}
+
+
+def test_網站檔案都是用最新內容產生的(tmp_path):
+    for folder in ("docs", "examples"):
+        shutil.copytree(ROOT / folder, tmp_path / folder, ignore=shutil.ignore_patterns("ux"))
+    main(tmp_path)
+    fresh, current = generated(tmp_path / "site"), generated(ROOT / "site")
+    assert sorted(current) == sorted(fresh)    # 少了網頁，或留著已經不用的網頁
+    old = [path for path in fresh if current[path] != fresh[path]]
+    assert old == [], "這些檔案不是最新的，請執行：uv run --no-project python -m app"
 
 
 @pytest.fixture

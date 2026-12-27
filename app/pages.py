@@ -202,7 +202,8 @@ def _step(chapter: int, number: int, step: Step, code: dict[str, str], extra: st
 
 def _models() -> str:
     buttons = "".join(
-        f'<button type="button" data-choose="{model}" aria-pressed="{str(model == DEFAULT_MODEL).lower()}">{model}</button>'
+        f'<button type="button" data-choose="{model}" '
+        f'aria-pressed="{str(model == DEFAULT_MODEL).lower()}">{model}</button>'
         for model in MODELS)
     return f'<div class="models"><strong>{LESSON["models"]}</strong>{buttons}</div>\n'
 
