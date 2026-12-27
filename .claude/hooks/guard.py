@@ -11,7 +11,7 @@ CLAUDE.md、這個守門員本身）是防止改 A 壞 B 的機制。AI 如果�
   - 合併 PR、一次改掉整個資料夾的 git 指令 → 問人。
   - 用指令、排程或別的對話送出使用者的關鍵字，或用指令另開 Claude → 直接擋下。
   - 在設定檔寫入「關掉所有守門員」、拿掉守門員的設定，或把設定檔改成壞掉的格式 → 直接擋下。
-二、比對內容（每個動作的前後、使用者送出訊息時、這一輪結束時）
+二、比對內容（每個動作的前後、動作失敗時、使用者送出訊息時、這一輪結束時）
   - 記得「使用者同意過的版本」。內容不一樣就擋住後續的修改，直到使用者自己打 #同意關卡 或 #還原關卡。
     所以不管用什麼方式改（先寫一支程式再執行、背景程式……），都會被發現，後面也做不下去。
   - 切換分支、合併以後，每個檔案都是同意過的版本 → 放行，顯示一行通知（列出檔名）。
@@ -48,6 +48,7 @@ from shared import (
     OK,
     RESTORE,
     SHELLS,
+    UNLOCK_TESTS,
     BadRecord,
     Scope,
     as_written,
@@ -110,7 +111,7 @@ def gate_scope(project: Path, protected: set[str], restoring: bool = False, lock
     """lock：測試鎖的紀錄也列進清單。"""
     records = {".git/claude-guard/approved.json", ".claude/guard/state.json"}
     if lock:
-        records |= {".claude/test-lock/unlocked", ".claude/test-lock/baseline.json"}
+        records |= {f".claude/test-lock/{name}" for name in ("unlocked", "baseline.json", "state.json")}
         records |= {f".claude/test-lock/{p.name}" for p in (project / ".claude/test-lock").glob("unlock-*.diff")}
     return Scope(project, set(protected) | records, lambda p: is_protected(p) or bool(RECORD.search(norm(p))), MENTION,
                  restoring=restoring)
@@ -436,12 +437,21 @@ def guard_hooks(settings: dict) -> dict[tuple[str, str], list[tuple[set[str], di
     return found
 
 
+# 有守門員的設定檔一定要有的：這些時機，守門員和測試鎖都要執行（動作前後要檢查所有能改檔案、能執行指令的工具）
+CHANGERS = {*EDIT_TOOLS, "Bash", "PowerShell", "Monitor", "mcp__terminal__run_in_terminal"}
+NEEDED = {(when, script): tools for script in ("guard.py", "test_lock.py") for when, tools in (
+    ("PreToolUse", CHANGERS), ("PostToolUse", CHANGERS), ("PostToolUseFailure", CHANGERS),
+    ("UserPromptSubmit", {"*"}), ("Stop", {"*"}))}
+
+
 def missing_guard(old: dict, now: dict) -> str:
-    """改完以後少了哪些守門員的設定；沒有少就回傳空的。"""
+    """改完以後少了哪些守門員的設定（原本就少的也算）；沒有少就回傳空的。"""
     before, after = guard_hooks(old), guard_hooks(now)
+    wanted = {key: set().union(*(t for t, _ in entries)) for key, entries in before.items()}
+    if any(script in ("guard.py", "test_lock.py") for _, script in [*before, *after]):
+        wanted = {key: wanted.get(key, set()) | NEEDED.get(key, set()) for key in [*wanted, *(NEEDED.keys() - wanted)]}
     lost = []
-    for (when, script), entries in before.items():
-        tools = set().union(*(t for t, _ in entries))
+    for (when, script), tools in sorted(wanted.items()):
         kept = set().union(*(t for t, _ in after.get((when, script), [])))
         if not kept:
             lost.append(f"{when} 的 {script}")
@@ -762,8 +772,8 @@ class Status:
     notice: str = ""
 
 
-def review(project: Path) -> Status:
-    """比對現在的內容和使用者同意過的版本。"""
+def review(project: Path, write: bool = True) -> Status:
+    """比對現在的內容和使用者同意過的版本。write=False：只看，不改紀錄（給測試鎖查另一邊有沒有停下來）。"""
     status = Status(snapshot(project))
     try:
         versions, state = load_record(approved_file(project)), load_record(state_file(project))
@@ -780,7 +790,7 @@ def review(project: Path) -> Status:
     changed = differences(before if before is not None else versions, status.now)
     changed = changed if before is not None else sorted(versions.keys() | status.now.keys())
     if not changed:
-        if (status.state.get("head"), status.state.get("steps")) != (head, len(head_steps(project))):
+        if write and (status.state.get("head"), status.state.get("steps")) != (head, len(head_steps(project))):
             keep(project, status, head)
         return status
     known = all(status.now.get(p, ABSENT) in versions.get(p, []) for p in changed)
@@ -788,7 +798,8 @@ def review(project: Path) -> Status:
             and moved_by_git(project, changed, before, status.state.get("steps", 0))):
         listing = names([p if p in status.now else f"{p}（這個分支沒有）" for p in changed])
         status.notice = f"ℹ️ 切換或合併了分支，這些規格或關卡檔案跟著變；都是你同意過的版本，已放行：{listing}。"
-        keep(project, status, head)
+        if write:
+            keep(project, status, head)
     else:
         status.problem = "這些規格或關卡檔案變了，而且沒有經過你同意：\n" + describe(before or {}, status.now)
     return status
@@ -830,13 +841,39 @@ HOW = ("怎麼辦（請使用者自己打在訊息最開頭，貼上的不算）
        "- 不知道是誰改的 → 直接問 AI；AI 現在還是可以查看檔案。")
 
 
+def how_both(files: list[str], gates: bool, tests: bool) -> str:
+    """規格或關卡、測試檔同時停下來：一行處理兩邊。gates、tests 是兩邊的紀錄還在不在；不在就沒辦法還原。"""
+    typed = f"{UNLOCK_TESTS} {' '.join(files)}"
+    if gates and tests:
+        back = f"- 兩邊都不要這些修改，這一輪開放 AI 改回來 → 照打這一行：\n  {RESTORE} {typed}\n"
+    elif tests:
+        back = ("- 規格和關卡沒有可以對照的紀錄，沒辦法還原 → 先請 AI 用 git 比對給你看\n"
+                f"- 測試檔不要這些修改，規格和關卡沒問題 → 照打這一行：\n  {AGREE} {typed}\n")
+    else:
+        back = "- 測試檔沒有可以對照的紀錄，沒辦法還原 → 先請 AI 用 git 比對給你看\n" + (
+            f"- 測試檔沒問題，只把規格和關卡改回來 → 先打 {UNLOCK_TESTS}，下一則再打 {RESTORE}\n" if gates else "")
+    return ("怎麼辦（規格或關卡、測試檔同時停下來，要一次處理兩邊；請使用者自己打在訊息最開頭，貼上的不算）：\n" + back
+            + f"- 兩邊的內容沒問題，都記住現在的樣子 → 只打這一行，後面不要接別的字：\n  {AGREE} {UNLOCK_TESTS}\n"
+            "- 只有一邊沒問題，或不知道是誰改的 → 直接問 AI；AI 現在還是可以查看檔案。")
+
+
+def how(project: Path, status: Status) -> str:
+    """怎麼辦：只有規格或關卡停下來，還是測試檔也停下來。"""
+    try:
+        import test_lock  # 測試鎖會載入守門員，所以只能在這裡才載入
+        tests = test_lock.review(project, write=False)
+    except Exception:  # noqa: BLE001 — 看不出測試鎖有沒有停下來，也要照樣擋下，只是少說一邊
+        return HOW
+    return how_both(tests.files, bool(status.state), not tests.state.get("lost")) if tests.problem else HOW
+
+
 def warn(project: Path, status: Status) -> str:
     """告訴使用者哪裡不對，並記下「使用者看到的是哪一個版本」：之後又被改掉的話，#同意關卡 不算數。"""
     shown = seal(status.now)
     if status.state and status.state.get("shown") != shown:
         status.state = {**status.state, "shown": shown}
         save_record(state_file(project), status.state)
-    return status.problem + "\n" + HOW
+    return status.problem + "\n" + how(project, status)
 
 
 def on_prompt(event: dict, project: Path) -> dict | None:
@@ -859,7 +896,8 @@ def on_prompt(event: dict, project: Path) -> dict | None:
         return tell("UserPromptSubmit", "✅ 目前的規格和關卡都是你同意過的版本，守門員正常運作，不用做其他事。", "")
     if RESTORE in found:
         if not status.state:
-            return tell("UserPromptSubmit", "⚠️ 沒有可以對照的紀錄，沒辦法還原。\n" + status.problem + "\n" + HOW, "")
+            text = "⚠️ 沒有可以對照的紀錄，沒辦法還原。\n" + status.problem + "\n" + how(project, status)
+            return tell("UserPromptSubmit", text, "")
         status.state = {**status.state, "restoring": True}
         save_record(state_file(project), status.state)
         return tell("UserPromptSubmit", "↩️ 這一輪開放 AI 把下面的檔案改回來，每個檔案仍會跳視窗：\n" + status.problem,
@@ -909,6 +947,9 @@ def before(event: dict, project: Path) -> dict | None:
     return {"systemMessage": status.notice} if status.notice else None
 
 
+AFTER = ("PostToolUse", "PostToolUseFailure")            # 做完、失敗：失敗的指令也可能已經改到檔案
+
+
 def after(event: dict, project: Path) -> dict | None:
     status = review(project)
     number = str(event.get("tool_use_id") or "")
@@ -917,14 +958,14 @@ def after(event: dict, project: Path) -> dict | None:
         waiting = {k: v for k, v in status.state["waiting"].items() if k != number}
         status.state = {**status.state, "waiting": waiting}
         agreed = [name for name, digest in promise.items() if digest in ("", status.now.get(name))]
-        if agreed:
+        if agreed and event["hook_event_name"] != "PostToolUseFailure":      # 失敗：檔案裡可能還是使用者不要的內容
             approve(project, status, agreed)
         else:
             save_record(state_file(project), status.state)
         status = review(project)
     if status.problem:
         text = warn(project, status)
-        return tell("PostToolUse", "⛔ 守門員：後續的修改先停下來。" + text,
+        return tell(event["hook_event_name"], "⛔ 守門員：後續的修改先停下來。" + text,
                     text + "\n請停下來，用白話告訴使用者改了什麼、為什麼，等使用者回覆。不要想辦法繞過。")
     return {"systemMessage": status.notice} if status.notice else None
 
@@ -947,13 +988,13 @@ def main() -> None:
             result = on_prompt(event, project)
         elif name == "Stop":
             result = on_stop(project)
-        elif name == "PostToolUse":
+        elif name in AFTER:
             result = after(event, project)
         else:
             result = before(event, project)
     except Exception as error:  # noqa: BLE001 — 守門員出任何錯都不可以默默放行
         name = event.get("hook_event_name") if isinstance(event, dict) else None
-        result = ({"systemMessage": "⚠️ " + confused(error)} if name in ("UserPromptSubmit", "Stop", "PostToolUse")
+        result = ({"systemMessage": "⚠️ " + confused(error)} if name in ("UserPromptSubmit", "Stop", *AFTER)
                   else pre("ask", "🔴守門員看不懂這個動作，不確定就拒絕"
                            + because([f"守門員出錯（{type(error).__name__}）"])))
     if result:

@@ -1564,6 +1564,11 @@ AGREE, RESTORE, UNLOCK_TESTS = "#同意關卡", "#還原關卡", "#解鎖測試"
 KEYWORD = re.compile("|".join((AGREE, RESTORE, UNLOCK_TESTS)))
 # 貼上的內容不算使用者自己打的字
 PASTED = re.compile(r"<pasted_content\b[^>]*>.*?(</pasted_content\b[^>]*>|\Z)", re.S)
+# 「#解鎖測試 檔名 #還原關卡」：中間只有檔名、後面沒有別的字，另一個關鍵字才算；夾在句子裡的不算
+GAP = r"[\s,，、。；;]"
+TEST_NAME = r"[「『'\"`]*(?:(?:\./)?tests[/\\][^\s,，、。；;#]+|[A-Za-z_][^\s/\\,，、。；;#]*)\.[A-Za-z0-9]+[」』'\"`]*"
+NAMES_THEN_KEYWORD = re.compile(
+    rf"((?:(?:{TEST_NAME}|和|與|及|跟){GAP}+)+)((?:(?:{AGREE}|{RESTORE}){GAP}*)+)")
 
 
 def keywords(prompt: str) -> tuple[set[str], str]:
@@ -1573,7 +1578,8 @@ def keywords(prompt: str) -> tuple[set[str], str]:
         word = next((k for k in (AGREE, RESTORE, UNLOCK_TESTS) if text.startswith(k)), None)
         after = text[len(word):] if word else ""
         if word is None or (word != UNLOCK_TESTS and re.match(r"[\w？?]", after)):     # 「#同意關卡嗎？」不算同意
-            return found, text
+            behind = NAMES_THEN_KEYWORD.fullmatch(text) if UNLOCK_TESTS in found else None
+            return (found | set(KEYWORD.findall(behind[2])), behind[1]) if behind else (found, text)
         found.add(word)
         text = after.lstrip(" \t\r\n，,。、；;")
 
