@@ -1219,3 +1219,195 @@ def test_看不出另一邊有沒有停下來時_自己照樣擋下(pair, monkey
                      "tool_input": {"command": "python x.py"}})
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert pair.guard.HOW in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+# ---- 第 2 輪審查：看過的清單才算數、沒看過不解鎖、沒存到的版本不可以亂改、還原以前先備份 ----
+
+BOTH = ["tests/test_a.py", "tests/test_b.py"]
+
+
+def told(steps, prompt):
+    """使用者送出一則訊息：回傳（使用者看到的, AI 收到的）。"""
+    out = steps.project.send({"hook_event_name": "UserPromptSubmit", "prompt": prompt})
+    return out.get("systemMessage", ""), out.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+
+def backups(steps):
+    return sorted((steps.root / ".claude/test-lock").glob("backup-*"))
+
+
+@pytest.mark.parametrize("first", BOTH)
+def test_先說不要一個_被中斷_再同意另一個_不可以連不要的一起同意(steps, first):
+    spoil(steps, BOTH)
+    message = steps.project.say(f"#解鎖測試 {first}")           # 這時的清單只列另一個檔案
+    assert f"改了：{first}" not in message
+    message = steps.project.say("#解鎖測試")                    # 上一輪沒有正常結束
+    assert "已記住你同意" not in message
+    for name in BOTH:
+        assert f"改了：{name}" in message                       # 重新列出全部
+    assert steps.stopped()
+    assert "已記住你同意" in steps.project.say("#解鎖測試")      # 看過完整的清單再打，才算同意
+    assert not steps.stopped()
+
+
+def test_同時停下來_先說不要一個_被中斷_再照打同意那一行_也一樣(pair):
+    break_both(pair, BOTH)
+    _, message = pair.say("#解鎖測試 tests/test_a.py")
+    _, message = pair.say(agree_line(message))
+    assert "已記住你同意" not in message
+    assert pair.stopped()
+
+
+def test_看過清單以後_又多停了一個檔案_同意不算(steps):
+    spoil(steps, ["tests/test_b.py"])
+    steps.write("tests/test_a.py", "x = '也壞'\n")
+    assert "已記住你同意" not in steps.project.say("#解鎖測試")
+    assert steps.stopped()
+
+
+def test_看過清單以後_有一個自己變回來了_清單多列也不算(steps):
+    spoil(steps, BOTH)
+    steps.write("tests/test_a.py", "x = 1\n")
+    assert "已記住你同意" not in steps.project.say("#解鎖測試")
+    assert steps.stopped()
+
+
+def test_檔案變了還沒看過清單_照平常解鎖_不解鎖也不叫_AI_改(steps):
+    steps.write("tests/test_b.py", "x = '使用者自己寫的'\n")
+    steps.write("tests/test_new.py", "x = '使用者自己新增的'\n")
+    prompt = "#解鎖測試 tests/test_b.py tests/test_new.py 請接著補步驟"
+    message, context = told(steps, prompt)
+    assert "還沒看過" in message
+    assert "已解鎖" not in message
+    assert "改了：tests/test_b.py" in message
+    assert "新增了：tests/test_new.py" in message
+    assert "改回" not in context.split("怎麼辦", 1)[0]
+    assert "已用 #解鎖測試 解鎖" not in context
+    assert steps.edit("tests/test_b.py")[0] == "擋下"
+    assert not backups(steps)
+    steps.project.say("#解鎖測試")                              # 看過了：是我自己改的，同意
+    assert not steps.stopped()
+
+
+def test_切到有新測試檔的分支_直接解鎖那個檔案_先列出來(branches):
+    branches.git("switch", "-q", "-c", "feat")
+    branches.write("tests/test_new.py")
+    branches.git("add", "-A")
+    branches.git("commit", "-q", "-m", "new")
+    message, context = told(branches, "#解鎖測試 tests/test_new.py")
+    assert "還沒看過" in message
+    assert "已解鎖" not in message
+    assert "刪掉" not in context
+    assert "已記住你同意" in branches.project.say("#解鎖測試")
+    assert "已解鎖" in branches.project.say("#解鎖測試 tests/test_new.py")
+    assert branches.edit("tests/test_new.py")[0] == "放行"
+
+
+def test_看過清單以後內容又變了_寫檔名也先不解鎖(stopped):
+    stopped.write("tests/test_b.py", "x = 3\n")
+    message = stopped.project.say("#解鎖測試 tests/test_b.py")
+    assert "已解鎖" not in message
+    assert not backups(stopped)
+    assert "已解鎖" in stopped.project.say("#解鎖測試 tests/test_b.py")
+
+
+@pytest.mark.parametrize("name", ["tests/test_b.py", "tests/test_new.py"])
+def test_同意過的內容又被改壞_測試鎖沒存到那一版_叫_AI_不要改也不要刪(steps, name):
+    steps.project.say("#解鎖測試")
+    assert steps.edit(name)[0] == "問人"                        # 使用者在視窗同意了這一版
+    steps.write(name, "x = '同意過的'\n")
+    assert steps.after() == ""
+    steps.before(command="python x.py")
+    steps.write(name, "x = '壞'\n")
+    steps.after()
+    message, context = told(steps, taught(steps.project.end_turn(), name))
+    assert "沒有存到" in message
+    assert name in message
+    assert "不要改、也不要刪" in context
+    assert "改回原本的內容（在" not in context
+    assert "那裡沒有的檔案就刪掉" not in context
+
+
+def test_兩個檔案_只有一個存到同意的那一版_分開說(steps):
+    steps.project.say("#解鎖測試")
+    steps.edit("tests/test_b.py")
+    steps.write("tests/test_b.py", "x = '同意過的'\n")
+    steps.after()
+    steps.before(command="python x.py")
+    for name in BOTH:
+        steps.write(name, "x = '壞'\n")
+    steps.after()
+    _, context = told(steps, taught(steps.project.end_turn(), *BOTH))
+    back, keep = context.split("沒有存到", 1)
+    assert "tests/test_a.py" in back
+    assert "tests/test_b.py" not in back
+    assert "tests/test_b.py" in keep.split("使用者已用", 1)[0]
+
+
+def test_還原以前_先把現在的內容原封不動備份(steps):
+    picture = bytes(range(256)) + b"\r\n\x89PNG\n\r"
+    spoil(steps, ["tests/my data.json"], "新增了")
+    (steps.root / "tests/圖片.png").write_bytes(picture)
+    steps.before(command="python x.py")
+    message, context = told(steps, taught(steps.after() or steps.project.end_turn(), "tests/my data.json"))
+    folder, = backups(steps)
+    assert (folder / "tests/圖片.png").read_bytes() == picture
+    assert (folder / "tests/my data.json").read_text(encoding="utf-8") == "x = '壞'\n"
+    for text in (message, context):
+        assert folder.relative_to(steps.root).as_posix() in text
+
+
+def test_同意過的圖片被改掉_存的是亂碼_不可以叫_AI_照著還原(steps):
+    path = steps.root / "tests/圖片.png"
+    steps.project.say("#解鎖測試 tests/圖片.png")
+    path.write_bytes(b"\x89PNG\xff\xfe")
+    steps.project.end_turn()
+    path.write_bytes(b"\x89PNG\x00")
+    steps.before(command="python x.py")
+    _, context = told(steps, "#解鎖測試 tests/圖片.png")
+    assert "不要改、也不要刪" in context
+
+
+@pytest.mark.parametrize("problem", ["寫不進去", "寫進去的不一樣"])
+def test_備份沒成功_不可以開始還原(stopped, monkeypatch, problem):
+    real = Path.write_bytes
+
+    def broken(path, content):
+        if "backup-" in path.as_posix():
+            if problem == "寫不進去":
+                raise PermissionError("被占用")
+            content = content[:-1]
+        return real(path, content)
+    monkeypatch.setattr(Path, "write_bytes", broken)
+    message, context = told(stopped, "#解鎖測試 tests/test_b.py")
+    assert "備份沒有成功" in message
+    assert "已解鎖" not in message
+    assert "改回原本的內容（在" not in context
+    assert stopped.edit("tests/test_b.py")[0] == "擋下"
+    monkeypatch.setattr(Path, "write_bytes", real)
+    assert "已解鎖" in stopped.project.say("#解鎖測試 tests/test_b.py")          # 之後再打一次就可以
+
+
+def test_沒有停下來的解鎖_不用備份(steps):
+    steps.project.say("#解鎖測試 tests/test_a.py")
+    assert not backups(steps)
+
+
+@pytest.mark.parametrize("kind", ["改了", "新增了", "刪掉"])
+def test_還沒還原的壞內容_不可以存成原本的內容(steps, kind):
+    name = "tests/web/test_新的.py" if kind == "新增了" else "tests/test_b.py"
+    message = spoil(steps, [name], kind)
+    record = steps.root / ".claude/test-lock/baseline.json"
+    before = json.loads(record.read_text(encoding="utf-8"))
+    for _ in range(2):
+        steps.project.say(taught(message, name))
+        message = steps.project.end_turn()
+        assert "還沒還原" in message
+        assert json.loads(record.read_text(encoding="utf-8")) == before
+
+
+def test_不要的修改是刪掉檔案_訊息寫的備份資料夾也要真的存在(steps):
+    message = spoil(steps, ["tests/test_b.py"], "刪掉")
+    message = steps.project.say(taught(message, "tests/test_b.py"))
+    folder, = backups(steps)
+    assert folder.relative_to(steps.root).as_posix() in message
