@@ -113,6 +113,25 @@
           {
             "type": "command",
             "command": "uv run --no-project --isolated --quiet python -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\" || { echo '守門員的事後檢查沒有執行成功（例如這台電腦沒有裝 uv），沒辦法確認規格和關卡有沒有被改到。' >&2; exit 2; }"
+          },
+          {
+            "type": "command",
+            "command": "uv run --no-project --isolated --quiet python -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/test_lock.py\" || { echo '測試鎖的事後檢查沒有執行成功（例如這台電腦沒有裝 uv），沒辦法確認 tests/ 有沒有被改到。' >&2; exit 2; }"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project --isolated --quiet python -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\" || { echo '守門員的事後檢查沒有執行成功（例如這台電腦沒有裝 uv），沒辦法確認規格和關卡有沒有被改到。' >&2; exit 2; }"
+          },
+          {
+            "type": "command",
+            "command": "uv run --no-project --isolated --quiet python -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/test_lock.py\" || { echo '測試鎖的事後檢查沒有執行成功（例如這台電腦沒有裝 uv），沒辦法確認 tests/ 有沒有被改到。' >&2; exit 2; }"
           }
         ]
       }

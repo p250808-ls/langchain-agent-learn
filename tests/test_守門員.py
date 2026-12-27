@@ -1792,3 +1792,119 @@ def test_還原的那一輪_用編輯工具把關卡改回來_照樣可以做(re
 def test_還原的那一輪_純查看照常放行(restoring, tool, command):
     answer, reason = restoring.ask(tool, command=command)
     assert answer == "放行", reason
+
+
+# ---- 二十五、指令失敗時也要比對（PostToolUseFailure）；設定檔少了這一項就擋下 ----
+
+def failed(project) -> dict:
+    """剛才的動作失敗了：回傳守門員事後的回答。"""
+    return project.send({"hook_event_name": "PostToolUseFailure", **project.last})
+
+
+@pytest.mark.parametrize("name", ["pyproject.toml", "specs/範例.feature", ".claude/hooks/guard.py"])
+def test_指令失敗_但已經改到規格或關卡_馬上停下來(project, name):
+    assert project.bash("python scratch.py")[0] == "放行"
+    project.write(name, "被改了\n")
+    out = failed(project)
+    assert name in out["systemMessage"]
+    assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUseFailure"
+    assert name in out["hookSpecificOutput"]["additionalContext"]
+    assert project.edit("app/a.py")[0] == "擋下"
+
+
+def test_指令失敗_沒改到規格或關卡_不會停(project):
+    assert project.bash("python scratch.py")[0] == "放行"
+    assert failed(project) == {}
+    assert project.edit("app/a.py")[0] == "放行"
+
+
+def test_使用者在視窗同意的修改_就算動作失敗_也算同意過(project):
+    assert project.edit("CLAUDE.md", "規則", "新規則")[0] == "問人"
+    project.write("CLAUDE.md", "# 新規則\n")
+    assert failed(project) == {}
+    assert project.edit("app/a.py")[0] == "放行"
+
+
+def test_動作中途取消_下一個動作開始前就發現(project):
+    assert project.bash("python scratch.py")[0] == "放行"
+    project.write("CLAUDE.md", "被改了\n")                      # 取消的動作不會有做完的通知
+    assert project.edit("app/a.py")[0] == "擋下"
+
+
+def test_指令失敗時守門員自己出錯_要說出來(project, monkeypatch):
+    project.bash("python scratch.py")
+    monkeypatch.setattr(guard, "review", lambda *a: 1 / 0)
+    assert "守門員看不懂" in failed(project)["systemMessage"]
+
+
+CHANGERS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Monitor",
+            "mcp__terminal__run_in_terminal"}
+
+
+@pytest.mark.parametrize("script", ["guard.py", "test_lock.py"])
+@pytest.mark.parametrize("when", ["PreToolUse", "PostToolUse", "PostToolUseFailure"])
+def test_專案設定_動作前_做完_失敗_守門員和測試鎖都要執行(when, script):
+    seen = [set(entry["matcher"].split("|")) for entry in hook_settings()[when] if script in json.dumps(entry)]
+    assert CHANGERS <= set().union(*seen)
+
+
+def test_專案設定_指令失敗時的檢查_也不受_venv_影響():
+    for hook in commands("PostToolUse") + commands("PostToolUseFailure"):
+        assert "uv run --no-project --isolated --quiet python -B " in hook["command"]
+        assert "exit 2" in hook["command"]   # 連程式都跑不起來時要說出來
+
+
+def no_failure(data: dict) -> None:
+    data["hooks"].pop("PostToolUseFailure")
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(no_failure, id="刪掉失敗後的檢查"),
+    pytest.param(lambda d: d["hooks"]["PostToolUseFailure"][0]["hooks"].pop(0), id="失敗後只刪掉守門員"),
+    pytest.param(lambda d: d["hooks"]["PostToolUseFailure"][0]["hooks"].pop(1), id="失敗後只刪掉測試鎖"),
+    pytest.param(lambda d: d["hooks"]["PostToolUse"][0]["hooks"].pop(1), id="做完後只刪掉測試鎖"),
+    pytest.param(lambda d: d["hooks"]["PostToolUseFailure"][0].update(matcher="Edit|Write"), id="失敗後不檢查指令"),
+])
+def test_設定檔少了失敗後的檢查_直接擋下(project, full, change):
+    change(full)
+    answer, reason = write_settings(project, full)
+    assert answer == "擋下"
+    assert "怎麼處理" in reason
+
+
+@pytest.mark.parametrize("change", [
+    no_failure,
+    lambda d: d["hooks"]["PostToolUse"][0]["hooks"].pop(1),
+    lambda d: d["hooks"]["PostToolUseFailure"][0].update(matcher="Edit|Write"),
+])
+def test_設定檔原本就少了失敗後的檢查_改別的地方也要先補上(project, full, change):
+    complete = json.dumps(full)
+    change(full)
+    project.write(".claude/settings.json", json.dumps(full))
+    project.say("#同意關卡")
+    answer, reason = write_settings(project, {**full, "model": "x"})
+    assert answer == "擋下"
+    assert "PostToolUse" in reason
+    assert write_settings(project, json.loads(complete))[0] == "問人"             # 補上就可以
+
+
+def test_失敗後的檢查拆成兩段寫_也算有(project, full):
+    entry = full["hooks"]["PostToolUseFailure"].pop()
+    full["hooks"]["PostToolUseFailure"] = [{**entry, "matcher": m} for m in ("|".join(sorted(CHANGERS)[:4]),
+                                                                          "|".join(sorted(CHANGERS)[4:]))]
+    assert write_settings(project, full)[0] == "問人"
+
+
+def test_使用者要求還原時_可以改回沒有失敗後檢查的設定(project, full):
+    project.write(".claude/settings.json", json.dumps({**full, "model": "x"}))
+    project.say("你好")
+    project.say("#還原關卡")
+    no_failure(full)
+    assert write_settings(project, full)[0] == "問人"
+
+
+def test_說明有寫測試檔停下來時怎麼辦():
+    text = (HOOKS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+    section = text.split("## 守門員故障或誤擋時", 1)[1].split("\n## ", 1)[0]
+    for words in ("測試檔", "#解鎖測試 檔名", "內容沒問題"):
+        assert words in section

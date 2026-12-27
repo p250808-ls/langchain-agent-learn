@@ -11,7 +11,7 @@ CLAUDE.md、這個守門員本身）是防止改 A 壞 B 的機制。AI 如果�
   - 合併 PR、一次改掉整個資料夾的 git 指令 → 問人。
   - 用指令、排程或別的對話送出使用者的關鍵字，或用指令另開 Claude → 直接擋下。
   - 在設定檔寫入「關掉所有守門員」、拿掉守門員的設定，或把設定檔改成壞掉的格式 → 直接擋下。
-二、比對內容（每個動作的前後、使用者送出訊息時、這一輪結束時）
+二、比對內容（每個動作的前後、動作失敗時、使用者送出訊息時、這一輪結束時）
   - 記得「使用者同意過的版本」。內容不一樣就擋住後續的修改，直到使用者自己打 #同意關卡 或 #還原關卡。
     所以不管用什麼方式改（先寫一支程式再執行、背景程式……），都會被發現，後面也做不下去。
   - 切換分支、合併以後，每個檔案都是同意過的版本 → 放行，顯示一行通知（列出檔名）。
@@ -110,7 +110,7 @@ def gate_scope(project: Path, protected: set[str], restoring: bool = False, lock
     """lock：測試鎖的紀錄也列進清單。"""
     records = {".git/claude-guard/approved.json", ".claude/guard/state.json"}
     if lock:
-        records |= {".claude/test-lock/unlocked", ".claude/test-lock/baseline.json"}
+        records |= {f".claude/test-lock/{name}" for name in ("unlocked", "baseline.json", "state.json")}
         records |= {f".claude/test-lock/{p.name}" for p in (project / ".claude/test-lock").glob("unlock-*.diff")}
     return Scope(project, set(protected) | records, lambda p: is_protected(p) or bool(RECORD.search(norm(p))), MENTION,
                  restoring=restoring)
@@ -436,12 +436,21 @@ def guard_hooks(settings: dict) -> dict[tuple[str, str], list[tuple[set[str], di
     return found
 
 
+# 有守門員的設定檔一定要有的：這些時機，守門員和測試鎖都要執行（動作前後要檢查所有能改檔案、能執行指令的工具）
+CHANGERS = {*EDIT_TOOLS, "Bash", "PowerShell", "Monitor", "mcp__terminal__run_in_terminal"}
+NEEDED = {(when, script): tools for script in ("guard.py", "test_lock.py") for when, tools in (
+    ("PreToolUse", CHANGERS), ("PostToolUse", CHANGERS), ("PostToolUseFailure", CHANGERS),
+    ("UserPromptSubmit", {"*"}), ("Stop", {"*"}))}
+
+
 def missing_guard(old: dict, now: dict) -> str:
-    """改完以後少了哪些守門員的設定；沒有少就回傳空的。"""
+    """改完以後少了哪些守門員的設定（原本就少的也算）；沒有少就回傳空的。"""
     before, after = guard_hooks(old), guard_hooks(now)
+    wanted = {key: set().union(*(t for t, _ in entries)) for key, entries in before.items()}
+    if any(script in ("guard.py", "test_lock.py") for _, script in [*before, *after]):
+        wanted = {key: wanted.get(key, set()) | NEEDED.get(key, set()) for key in [*wanted, *(NEEDED.keys() - wanted)]}
     lost = []
-    for (when, script), entries in before.items():
-        tools = set().union(*(t for t, _ in entries))
+    for (when, script), tools in sorted(wanted.items()):
         kept = set().union(*(t for t, _ in after.get((when, script), [])))
         if not kept:
             lost.append(f"{when} 的 {script}")
@@ -909,6 +918,9 @@ def before(event: dict, project: Path) -> dict | None:
     return {"systemMessage": status.notice} if status.notice else None
 
 
+AFTER = ("PostToolUse", "PostToolUseFailure")            # 做完、失敗：失敗的指令也可能已經改到檔案
+
+
 def after(event: dict, project: Path) -> dict | None:
     status = review(project)
     number = str(event.get("tool_use_id") or "")
@@ -924,7 +936,7 @@ def after(event: dict, project: Path) -> dict | None:
         status = review(project)
     if status.problem:
         text = warn(project, status)
-        return tell("PostToolUse", "⛔ 守門員：後續的修改先停下來。" + text,
+        return tell(event["hook_event_name"], "⛔ 守門員：後續的修改先停下來。" + text,
                     text + "\n請停下來，用白話告訴使用者改了什麼、為什麼，等使用者回覆。不要想辦法繞過。")
     return {"systemMessage": status.notice} if status.notice else None
 
@@ -947,13 +959,13 @@ def main() -> None:
             result = on_prompt(event, project)
         elif name == "Stop":
             result = on_stop(project)
-        elif name == "PostToolUse":
+        elif name in AFTER:
             result = after(event, project)
         else:
             result = before(event, project)
     except Exception as error:  # noqa: BLE001 — 守門員出任何錯都不可以默默放行
         name = event.get("hook_event_name") if isinstance(event, dict) else None
-        result = ({"systemMessage": "⚠️ " + confused(error)} if name in ("UserPromptSubmit", "Stop", "PostToolUse")
+        result = ({"systemMessage": "⚠️ " + confused(error)} if name in ("UserPromptSubmit", "Stop", *AFTER)
                   else pre("ask", "🔴守門員看不懂這個動作，不確定就拒絕"
                            + because([f"守門員出錯（{type(error).__name__}）"])))
     if result:
