@@ -2,6 +2,33 @@
    三個寬度：900px 以下排成單欄；700px 以下表格改成一筆一筆；600px 以下是手機的字級。
    每台電腦的字寬不一樣，所以太長的程式碼不能撐開整頁：程式碼框自己捲動，其他地方可以在任何字換行。 */
 
+/* 字體都在自己網站的 fonts/，由 tools/fonts.py 產生，只有網站用到的字；授權檔也放在那裡。
+   swap：字體載入前先顯示系統字體。Course Mono 是刪減過的 IBM Plex Mono，照授權規定改名。 */
+@font-face {
+  font-family: "Noto Sans TC";
+  src: url("/fonts/noto-sans-tc.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif TC";
+  src: url("/fonts/noto-serif-tc.woff2") format("woff2");
+  font-weight: 700 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Course Mono";
+  src: url("/fonts/course-mono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Course Mono";
+  src: url("/fonts/course-mono-600.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
 :root {
   --title: #263A2C;
   --green: #36563C;
@@ -21,7 +48,7 @@
   --code-ink: #F3F0E4;
   --serif: "Noto Serif TC", serif;
   --sans: "Noto Sans TC", system-ui, sans-serif;
-  --mono: "IBM Plex Mono", Consolas, "Noto Sans TC", monospace;
+  --mono: "Course Mono", Consolas, "Noto Sans TC", monospace;    /* 程式碼裡的中文用 Noto Sans TC */
   --text-size: 17px;
   --code-size: 15px;
 }
