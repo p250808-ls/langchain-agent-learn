@@ -2,7 +2,6 @@
 
 所有從教材和題庫來的文字都先經過 esc() 或 inline()，轉成安全的文字，不會被當成 HTML 執行。
 """
-import json
 import re
 from html import escape
 
@@ -38,14 +37,15 @@ def render(sources: Sources) -> dict[str, str]:
 
 
 def script_text() -> str:
-    words = json.dumps(SCREEN, ensure_ascii=False, indent=2)
-    return f"// 由 app/text.py 產生，不要直接改這個檔案。\nexport const TEXT = {words};\n"
+    """!r 會幫引號、反斜線、換行加上跳脫，JavaScript 讀出來和原文相同。"""
+    words = "\n".join(f"  {key!r}: {text!r}," for key, text in SCREEN.items())
+    return f"// 由 app/text.py 產生，不要直接改這個檔案。\nexport const TEXT = {{\n{words}\n}};\n"
 
 
 # ── 共用的零件 ──
 
 def esc(text: str) -> str:
-    return escape(text, quote=True)
+    return escape(text)
 
 
 def inline(text: str) -> str:
@@ -59,9 +59,10 @@ def seal(text: str, kind: str) -> str:
     return f'<span class="seal seal-{kind}" aria-hidden="true">{text}</span>'
 
 
-def page(title: str, here: str, main: str, kind: str) -> str:
+def page(title: str, here: list[str], main: str, kind: str) -> str:
+    """here：選單上要標成「目前位置」的網址；空的就都不標。"""
     links = "\n".join(
-        f'<a href="{path}"{" class=\"here\"" if path == here else ""}>{name}</a>' for path, name in NAV)
+        f'<a href="{path}"{" class=\"here\"" if path in here else ""}>{name}</a>' for path, name in NAV)
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -105,7 +106,7 @@ def home(lessons: dict[int, Lesson], examples: dict[str, str]) -> str:
 <span class="status"><span class="status-seal" hidden>{seal("完", "done")}</span><span class="status-text">{
     SCREEN["status_new"]}</span></span>
 </a>""" for n, lesson in lessons.items())
-    return page(SITE, "/", f"""<div class="hero">
+    return page(SITE, ["/"], f"""<div class="hero">
 <div class="hero-text">
 <h1>{HOME["title"]}</h1>
 <p>{HOME["intro"]}</p>
@@ -156,7 +157,7 @@ def chapter(number: int, lesson: Lesson, code: dict[str, list[str]]) -> str:
         for n, step in enumerate(lesson.steps, 1))
     errors = lesson.tables[ERRORS]
     count = LESSON["errors_count"].format(count=len(errors) - 1)
-    return page(f"第 {number} 章：{lesson.name}｜{SITE}", "/", f"""<div class="side">
+    return page(f"第 {number} 章：{lesson.name}｜{SITE}", ["/"], f"""<div class="side">
 <p class="muted">{LESSON["place"].format(chapter=number)}</p>
 <h1>{seal(NUMERALS[number - 1], "chapter")}{esc(lesson.name)}</h1>
 <nav aria-label="{LESSON["steps"]}">
@@ -243,7 +244,7 @@ def quiz(number: int, lesson: Lesson, questions: list[dict]) -> str:
     sections = "\n".join(_question(n, question) for n, question in enumerate(questions, 1))
     learned = "\n".join(f"<li>{esc(question['lesson'])}</li>" for question in questions)
     title = QUIZ["title"].format(chapter=number)
-    return page(f"{title}｜{SITE}", "/", f"""<a class="plain" href="/ch{number}/">{
+    return page(f"{title}｜{SITE}", ["/"], f"""<a class="plain" href="/ch{number}/">{
         esc(QUIZ["back"].format(chapter=number, name=lesson.name))}</a>
 <nav class="tabs" aria-label="{QUIZ["tabs"]}">
 {tabs}
@@ -293,7 +294,7 @@ def _option(letter: str, option: dict) -> str:
 # ── 還在製作中、找不到 ──
 
 def wip(name: str, here: str) -> str:
-    return page(f"{name}｜{SITE}", here, f"""<p class="muted">{esc(name)}</p>
+    return page(f"{name}｜{SITE}", [here], f"""<p class="muted">{esc(name)}</p>
 <h1>{WIP["title"]}</h1>
 <p>{WIP["about"]}</p>
 <div class="actions"><a class="button main-button" href="/ch6/">{WIP["open"]}</a>
@@ -301,7 +302,7 @@ def wip(name: str, here: str) -> str:
 
 
 def missing() -> str:
-    return page(f"{MISSING['title']}｜{SITE}", "", f"""<h1>{MISSING["title"]}</h1>
+    return page(f"{MISSING['title']}｜{SITE}", [], f"""<h1>{MISSING["title"]}</h1>
 <p>{MISSING["why"]}</p>
 <p>{MISSING["how"]}</p>
 <div class="actions"><a class="button main-button" href="/">{WIP["home"]}</a></div>""", "simple")

@@ -35,5 +35,5 @@ def read_lessons(text: str) -> dict[int, Lesson]:
 
 
 def _rows(table: str) -> list[list[str]]:
-    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table.splitlines()]
+    rows = [[cell.strip() for cell in line.split("|")[1:-1]] for line in table.splitlines()]
     return rows[:1] + rows[2:]    # 第二列是 Markdown 的分隔線

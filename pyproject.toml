@@ -52,8 +52,13 @@ select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.mutmut]
 source_paths = ["app/"]
-pytest_add_cli_args_test_selection = ["tests/"]
-also_copy = ["specs/", "docs/", "examples/"]
+# 只用檢查 app/ 的測試來抓。其他測試檢查守門員、樣式和 JavaScript，不算在這裡；全部測試由 pytest 另外跑
+pytest_add_cli_args_test_selection = [
+    "tests/test_content.py",
+    "tests/test_規格_教材與題庫.py",
+    "tests/test_規格_成績等第.py",
+]
+also_copy = ["specs/", "docs/", "examples/", "site/"]
 
 [tool.uv]
 package = false

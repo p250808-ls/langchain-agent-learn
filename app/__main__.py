@@ -12,8 +12,8 @@ from app.pages import render
 def main(root: Path) -> None:
     for path, text in render(read_sources(root)).items():
         file = root / "site" / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text, encoding="utf-8", newline="\n")
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(text.encode())    # 固定用 UTF-8 和 LF，不受電腦的預設影響
 
 
 if __name__ == "__main__":    # pragma: no cover
