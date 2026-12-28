@@ -35,7 +35,14 @@ def test_換模型只改模型_其他進度都留著(rules):
 def test_停在另一章時_原本那一章停在哪裡還記得(rules):
     state = rules.ask("visit", rules.ask("visit", rules.state, 6, "step", 3), 7, "quiz", 2)
     assert state["last"] == 7
-    assert state["at"] == {"6": {"part": "step", "number": 3}, "7": {"part": "quiz", "number": 2}}
+    assert state["at"] == {"6": {"part": "step", "number": 3, "step": 3}, "7": {"part": "quiz", "number": 2, "step": 1}}
+
+
+def test_教材停在哪一步_做測驗後還記得_沒看過就是第一步(rules):
+    assert rules.ask("lastStep", rules.state, 6) == 1
+    state = rules.ask("visit", rules.ask("visit", rules.state, 6, "step", 3), 6, "quiz", 2)
+    assert rules.ask("lastStep", state, 6) == 3
+    assert rules.ask("lastStep", state, 7) == 1
 
 
 def test_還沒選方法就試_進度不變(rules):

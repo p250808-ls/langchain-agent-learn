@@ -160,8 +160,22 @@ class Screen:
     def press(self, name):
         exact = re.compile(rf"^\s*{re.escape(name)}\s*$")
         self.page.locator("a:visible, button:visible").filter(has_text=exact).click()
-        # 換步驟、看結果時，瀏覽器先改網址，畫面晚一點才換：等網址指到的那一區不再是隱藏的
+        self._settle()
+
+    def _settle(self):
+        """換步驟、看結果時，瀏覽器先改網址，畫面晚一點才換：等網址指到的那一區不再是隱藏的。"""
         self.page.locator(":target[hidden]").wait_for(state="detached")
+
+    def back(self):
+        self.page.go_back()
+        self._settle()
+
+    def new_tab(self):
+        """在同一個瀏覽器開新分頁，之後的操作都在新分頁；原本的分頁留著。"""
+        self.other, self.page = self.page, self.context.new_page()
+
+    def switch_tab(self):
+        self.other, self.page = self.page, self.other
 
     def choose(self, letter):
         self.page.locator(".option:visible").nth("ABCD".index(letter)).click()

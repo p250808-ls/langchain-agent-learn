@@ -21,9 +21,15 @@ export function chooseModel(state, model) {
   return { ...state, model };
 }
 
-/** 記住停在哪裡。part 是 "step"（教材）或 "quiz"（測驗）。 */
+/** 記住停在哪裡。part 是 "step"（教材）或 "quiz"（測驗）；做測驗時，教材停在哪一步也留著。 */
 export function visit(state, chapter, part, number) {
-  return { ...state, last: chapter, at: { ...state.at, [chapter]: { part, number } } };
+  const step = part === "step" ? number : lastStep(state, chapter);
+  return { ...state, last: chapter, at: { ...state.at, [chapter]: { part, number, step } } };
+}
+
+/** 這一章的教材上次停在哪一步；沒看過就是第 1 步。 */
+export function lastStep(state, chapter) {
+  return state.at[chapter]?.step ?? 1;
 }
 
 export function questions(state, chapter, count) {

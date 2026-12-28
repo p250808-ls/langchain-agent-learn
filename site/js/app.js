@@ -11,21 +11,27 @@ const all = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 // ── 進度存在這台裝置的瀏覽器；不能存時，這一頁照常可以用 ──
 
-let state = read();
+let state = rules.EMPTY;
+let canSave = true;
+refresh();
 
-function read() {
+/** 拿最新的進度：別的分頁可能剛存過。不能存的時候，用這一頁自己記得的。 */
+function refresh() {
   try {
-    return rules.load(localStorage.getItem(KEY));
+    if (canSave) state = rules.load(localStorage.getItem(KEY));
   } catch {
-    return rules.EMPTY;
+    canSave = false;
   }
 }
 
-function save(next) {
-  state = next;
+/** change 拿到最新的進度，回傳改好的進度。先拿最新的再改，才不會蓋掉別的分頁剛存的。 */
+function save(change) {
+  refresh();
+  state = change(state);
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
   } catch {
+    canSave = false;
     one("#no-save").hidden = false;
   }
 }
@@ -70,8 +76,11 @@ function lesson(root) {
 
   function show(moved) {
     const asked = hashNumber("step-");
-    const number = asked >= 1 && asked <= steps.length ? asked : 1;
-    save(rules.visit(state, chapter, "step", number));
+    const known = asked >= 1 && asked <= steps.length;
+    const number = known ? asked : rules.lastStep(state, chapter);
+    // 把步驟寫進網址，按瀏覽器的「上一頁」才回得到這一步
+    if (!known) history.replaceState(null, "", `#step-${number}`);
+    save((now) => rules.visit(now, chapter, "step", number));
     steps.forEach((step, i) => {
       step.hidden = i !== number - 1;
     });
@@ -91,7 +100,7 @@ function lesson(root) {
 
   for (const button of all("[data-choose]", root)) {
     button.addEventListener("click", () => {
-      save(rules.chooseModel(state, button.dataset.choose));
+      save((now) => rules.chooseModel(now, button.dataset.choose));
       showModel();
     });
   }
@@ -135,7 +144,7 @@ function quiz(root) {
     });
     if (finished) showDone();
     else {
-      save(rules.visit(state, chapter, "quiz", index + 1));
+      save((now) => rules.visit(now, chapter, "quiz", index + 1));
       if (answers()[index].solved) showSolved(sections[index], index);
     }
     marks(finished ? null : index);
@@ -193,10 +202,14 @@ function quiz(root) {
     const options = all(".option", section);
     const chosen = options.findIndex((option) => option.getAttribute("aria-pressed") === "true");
     const choice = chosen === -1 ? null : chosen;
-    const out = rules.tryOption(state, chapter, QUESTIONS, index, choice, Number(section.dataset.answer));
-    save(out.state);
-    if (out.result === "pick") return;
-    if (out.result === "yes") {
+    let result;
+    save((now) => {
+      const out = rules.tryOption(now, chapter, QUESTIONS, index, choice, Number(section.dataset.answer));
+      result = out.result;
+      return out.state;
+    });
+    if (result === "pick") return;
+    if (result === "yes") {
       marks(index);
       showSolved(section, index).focus();
     } else {
@@ -215,7 +228,7 @@ function quiz(root) {
     one(".main-button", section).addEventListener("click", () => press(section, index));
   });
   one("#redo").addEventListener("click", () => {
-    save(rules.redo(state, chapter));
+    save((now) => rules.redo(now, chapter));
     history.replaceState(null, "", "#q1");
     location.reload();
   });

@@ -42,6 +42,12 @@ def _was_step(screen, chapter, number):
     screen.open_step(int(chapter), int(number))
 
 
+@step(given, r"另一個分頁停在第「(?P<chapter>\d+)」章的步驟「(?P<number>\d+)」")
+def _other_tab(screen, chapter, number):
+    screen.open_step(int(chapter), int(number))
+    screen.new_tab()
+
+
 @step(given, r"第「(?P<chapter>\d+)」章已解決第「(?P<solved>[\d、]+)」題，其中第「(?P<missed>\d+)」題答錯過")
 def _solved_with_miss(screen, chapter, solved, missed):
     for n in numbers(solved):
@@ -121,6 +127,17 @@ def _open_that_question(screen, world):
 @step(when, r"按「(?P<button>.+)」")
 def _press(screen, button):
     screen.press(button)
+
+
+@step(when, r"在另一個分頁按「(?P<button>.+)」")
+def _press_other_tab(screen, button):
+    screen.switch_tab()
+    screen.press(button)
+
+
+@when("按瀏覽器的上一頁")
+def _back(screen):
+    screen.back()
 
 
 @step(when, r"在完成畫面按「(?P<button>.+)」")
