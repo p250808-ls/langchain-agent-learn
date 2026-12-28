@@ -110,6 +110,9 @@ uv run --group dev pytest --cov --cov-report=term --cov-report=json:coverage.jso
     --cucumberjson=report.json --junitxml=report.xml
 uv run --group dev --group mutation mutmut run && uv run --group mutation mutmut export-cicd-stats
 uv run --group dev python tools/spec_mutation.py --out spec-mutation.json      # 規格變異測試
+npm ci --ignore-scripts                                                       # JavaScript 檢查工具：照 package-lock.json 的指紋安裝
+node node_modules/@biomejs/biome/bin/biome ci --error-on-warnings             # JavaScript 寫法檢查
+uv run --group dev node node_modules/@stryker-mutator/core/bin/stryker.js run # JavaScript 變異測試（寫法不用 npx：Windows 的 uv 叫不起來）
 uv run --no-project python tools/report.py report.json --junit report.xml \
     --mutation mutants/mutmut-cicd-stats.json --coverage-json coverage.json --spec-mutation spec-mutation.json \
     --changed-since main                                                       # 中文報表（跟 CI 同一個指令）
@@ -125,13 +128,14 @@ uv run --no-project --python 3.12 --with-requirements requirements.txt python ve
 git config core.hooksPath .githooks       # 每台電腦做一次：提交前用 gitleaks 檢查金鑰（要先裝 gitleaks）
 ```
 
-CI 的「資安檢查」工作跑 gitleaks（全部歷史）、.env 檢查、bandit、Semgrep、pip-audit、zizmor，
+CI 的「資安檢查」工作跑 gitleaks（全部歷史）、.env 檢查、bandit、Semgrep、pip-audit、npm audit、zizmor，
 由 `tools/security.py` 整理成白話放進中文報表。工具沒跑完等於沒通過；報表不可以印出金鑰內容。
 工具誤報時不可以關掉檢查：說明是哪一行、為什麼是誤報，由使用者決定後只排除那一行，並在旁邊寫原因。
 暫時接受的漏洞只能列在 `security-accept.toml`（逐一寫編號、範圍和到期日，最多 30 天，過期自動擋下，不可以自動延長）；
 Semgrep 用 uvx 獨立執行，版本也固定在這個檔案。
 
-CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各跑一次；變異測試（mutmut）不支援 Windows，只在 ubuntu 跑。
+CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各跑一次；變異測試（mutmut）不支援 Windows，只在 ubuntu 跑；
+StrykerJS 和 Biome 兩邊結果一樣，也只在 ubuntu 跑。
 
 變異測試有「沒抓到」的時候：先用白話告訴使用者「哪個行為改壞了也沒人發現」，建議補哪一句規格，由使用者決定。
 規格變異測試（故意改掉規格「」裡的預期值）有「沒抓到」的時候：代表那一句的步驟沒有真的在比對這個值，

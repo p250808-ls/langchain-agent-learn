@@ -1,6 +1,7 @@
 # AI 開發守門員起手包：防止「改 A 壞 B」的自動關卡。
 # 每次 push 或開 PR：跑全部規格（迴歸測試）＋靜態檢查＋覆蓋率＋變異測試＋規格變異測試＋換行檢查，產生中文報表並留言在 PR。
 # Linux（ubuntu）和 Windows 各跑一次；變異測試（mutmut）不支援 Windows，只在 ubuntu 跑。
+# JavaScript 的變異測試（StrykerJS）和寫法檢查（Biome）兩邊結果一樣，也只在 ubuntu 跑。
 # 檢查都用 Python 指令寫，不依賴 bash：本機和 CI 跑的是同一個指令。
 # 另外兩個工作：「範例程式」（verify.py，兩種模型共 28 格）和「資安檢查」（docs/網站規格.md〈資安檢查〉第二道），
 # 結果都寫進同一份中文報表。任何工具沒跑完，都算沒通過。
@@ -128,6 +129,10 @@ jobs:
               -f json -o "$RUNNER_TEMP/pip-audit-$name.json" || true
           done
 
+      - name: JavaScript 套件漏洞（npm audit，只讀 package-lock.json，不安裝套件）
+        continue-on-error: true
+        run: npm audit --package-lock-only --json > "$RUNNER_TEMP/npm-audit.json"
+
       - name: 自動化設定（zizmor，中度以上）
         continue-on-error: true
         env:
@@ -147,6 +152,7 @@ jobs:
           --pip-audit "課程套件=$RUNNER_TEMP/pip-audit-course.json"
           --pip-audit "開發套件=$RUNNER_TEMP/pip-audit-dev.json"
           --pip-audit "Semgrep 環境=$RUNNER_TEMP/pip-audit-semgrep-env.json" --accept security-accept.toml
+          --npm-audit "$RUNNER_TEMP/npm-audit.json"
           --zizmor "$RUNNER_TEMP/zizmor.json" --site | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: 保存結果給中文報表
@@ -182,6 +188,16 @@ jobs:
           persist-credentials: false  # 後面只在本機用 git 比對；留言用 GH_TOKEN，不需要 checkout 留下的登入資訊
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      # 只在檢查時用，不放進網站。不執行套件自己的安裝程式（--ignore-scripts）；沒裝好時，後面的測試會變紅
+      - name: 安裝 JavaScript 檢查工具（照 package-lock.json 的指紋）
+        continue-on-error: true
+        run: npm ci --ignore-scripts
+
       - name: 拿「範例程式」和「資安檢查」的結果
         continue-on-error: true       # 拿不到時報表會寫「沒有跑完」並擋下
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -210,6 +226,18 @@ jobs:
           uv run --group dev --group mutation mutmut run
           uv run --group mutation mutmut export-cicd-stats
 
+      - name: JavaScript 寫法（Biome）
+        if: runner.os == 'Linux'
+        id: js_lint
+        continue-on-error: true
+        run: node node_modules/@biomejs/biome/bin/biome ci --error-on-warnings
+
+      - name: JavaScript 變異測試（StrykerJS，故意改壞 stryker.config.json 列出的檔案）
+        # 出錯也先往下走：沒有結果檔時，報表會寫「沒有跑完」並擋下
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: uv run --group dev node node_modules/@stryker-mutator/core/bin/stryker.js run
+
       - name: 規格變異測試（故意改掉規格裡的預期值，看測試會不會變紅）
         # 出錯也先往下走：沒有結果檔時，報表會寫「規格預期值檢查沒有跑完」並擋下
         continue-on-error: true
@@ -224,7 +252,8 @@ jobs:
         id: report
         run: >
           uv run --no-project python tools/report.py report.json --junit report.xml
-          ${{ runner.os == 'Linux' && '--mutation mutants/mutmut-cicd-stats.json' || '' }}
+          ${{ runner.os == 'Linux' && '--mutation mutants/mutmut-cicd-stats.json --js-mutation js-mutation.json' || '' }}
+          ${{ runner.os == 'Linux' && format('--js-lint={0}', steps.js_lint.outcome) || '' }}
           --coverage-json coverage.json --spec-mutation spec-mutation.json
           --changed-since "${{ github.event.pull_request.base.sha || github.event.before }}"
           --examples examples.txt --security security.json

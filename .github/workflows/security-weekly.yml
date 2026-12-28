@@ -53,6 +53,10 @@ jobs:
               -f json -o "$RUNNER_TEMP/pip-audit-$name.json" || true
           done
 
+      - name: JavaScript 套件漏洞（npm audit，只讀 package-lock.json，不安裝套件）
+        continue-on-error: true
+        run: npm audit --package-lock-only --json > "$RUNNER_TEMP/npm-audit.json"
+
       # 過了暫時接受的期限會自動擋下；Semgrep 新版已修正時也擋下，提醒升級（沒通過時 GitHub 會寄信）
       - name: 整理結果（白話、不印出金鑰）；有問題或沒跑完就擋下
         env:
@@ -63,5 +67,6 @@ jobs:
           --pip-audit "課程套件=$RUNNER_TEMP/pip-audit-course.json"
           --pip-audit "開發套件=$RUNNER_TEMP/pip-audit-dev.json"
           --pip-audit "Semgrep 環境=$RUNNER_TEMP/pip-audit-semgrep-env.json" --accept security-accept.toml
+          --npm-audit "$RUNNER_TEMP/npm-audit.json"
           --semgrep-latest "$RUNNER_TEMP/pip-audit-semgrep-latest.json" --semgrep-latest-version "$LATEST"
           | tee -a "$GITHUB_STEP_SUMMARY"
