@@ -192,9 +192,9 @@ def _no_answer(screen, world):
     assert screen.gives_away(*world["at"]) == []
 
 
-@step(then, r"第「(?P<number>\d+)」題答錯「(?P<count>\d+)」次")
-def _misses(screen, world, number, count):
-    assert screen.misses(world["at"][0], int(number)) == int(count)
+@step(then, r"五題答錯的次數是「(?P<counts>.+)」")
+def _misses(screen, world, counts):
+    assert "、".join(str(screen.misses(world["at"][0], number)) for number in range(1, 6)) == counts
 
 
 @step(then, r"第「(?P<number>\d+)」題標示「(?P<mark>.+)」")
@@ -326,11 +326,11 @@ def _secrets(world, count):
     assert len(found) == int(count), found
 
 
-@step(then, r"檔名是「(?P<name>.+)」的檔案有「(?P<count>\d+)」個")
-def _named(world, name, count):
-    found = [path for path in world["files"] if path.rsplit("/", 1)[-1] == name]
-    assert len(world["files"]) > 0
-    assert len(found) == int(count), found
+@step(then, r"網站裡只有這幾種檔案「(?P<kinds>.+)」")
+def _kinds(world, kinds):
+    """種類是最後一個「.」以後的字，例如 .html、.env；沒有「.」的檔案（_headers）用整個檔名。"""
+    names = [path.rsplit("/", 1)[-1] for path in world["files"]]
+    assert sorted({name[max(name.rfind("."), 0):] for name in names}) == kinds.split("、"), names
 
 
 @pytest.fixture(scope="session")
