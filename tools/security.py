@@ -3,6 +3,7 @@
 用法（CI 先執行各個工具、把結果存成 JSON，再交給這支程式）：
     python tools/security.py --out security.json
         [--gitleaks gitleaks.json] [--env] [--bandit bandit.json] [--semgrep semgrep.json]
+        [--npm-audit npm-audit.json]
         [--pip-audit 課程套件=a.json --pip-audit 開發套件=b.json] [--zizmor zizmor.json] [--site]
 
 規則（docs/網站規格.md〈資安檢查〉）：
@@ -235,6 +236,47 @@ def pip_audit(specs: list[str], accept_path: str | None = None, today: date | No
     return check(name, tool, PASSED, summary, notes=notes)
 
 
+def patched_version(advisory_range: str) -> str | None:
+    """受影響的範圍寫「<2.5.6」，代表 2.5.6 已經修好；寫「<=2.88.2」或「*」，代表還沒有修正版。"""
+    found = re.findall(r"<\s*(\d[^\s|]*)", advisory_range)
+    return found[-1] if found else None
+
+
+def npm_audit(path: str) -> dict:
+    """npm audit --json 的結果。連不上網時它也會寫出 JSON，但沒有漏洞清單，不可以當成 0 個漏洞。"""
+    name, tool = "JavaScript 套件漏洞", "npm audit"
+    data = load(path)
+    if not isinstance(data, dict) or not isinstance(data.get("vulnerabilities"), dict):
+        return incomplete(name, tool)
+    total = data.get("metadata", {}).get("dependencies", {}).get("total", 0)
+    if not total:
+        return check(name, tool, INCOMPLETE, "**npm audit 沒有檢查到任何套件**，算沒通過")
+    findings, notes = [], []
+    for package, entry in data["vulnerabilities"].items():
+        # via 裡的文字是「因為用了哪個套件」，那個套件自己會另外列一筆；有內容的才是漏洞本身
+        for advisory in [via for via in entry.get("via", []) if isinstance(via, dict)]:
+            row = {"where": f"`{package}`（{advisory.get('url', '').rsplit('/', 1)[-1]}）",
+                   "risk": short(advisory.get("title")) or "請 AI 說明影響"}
+            # npm 說不能修，常常只是上層套件鎖住舊版；修正版已經有了，就要擋下
+            patched, fix = patched_version(advisory.get("range", "")), entry.get("fixAvailable")
+            if patched or fix:
+                how = f"升級到 {patched} 以上" if patched else "請 AI 用 npm audit 查看要升級哪個套件"
+                if not fix:
+                    how += "；上層套件鎖住舊版時，在 package.json 的 overrides 指定版本"
+                findings.append(row | {"what": "這個版本有已知漏洞，而且已經有修正版", "fix": how})
+            else:
+                notes.append(row | {"what": "有已知漏洞，但還沒有修正版",
+                                    "fix": "由你決定：換掉、等待，或接受（接受要寫期限，最多 30 天）"})
+    if data["vulnerabilities"] and not findings and not notes:
+        return check(name, tool, INCOMPLETE, "**npm audit 說有漏洞，卻找不到是哪一個**，算沒通過")
+    if findings:
+        return check(name, tool, FAILED, f"有 {len(findings)} 個漏洞要處理（已經有修正版）", findings, notes)
+    summary = f"檢查了 {total} 個套件，沒有可以修正的漏洞"
+    if notes:
+        summary += f"；有 {len(notes)} 個還沒有修正版的漏洞，列在下面由你決定"
+    return check(name, tool, PASSED, summary, notes=notes)
+
+
 def semgrep_upgrade(path: str, latest: str, accept_path: str) -> dict:
     """每週檢查：Semgrep 有新版、而且新版已經沒有暫時接受的漏洞時，擋下並提醒升級。"""
     name, tool = "Semgrep 有沒有新版已修正", "pip-audit"
@@ -328,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bandit")
     ap.add_argument("--semgrep")
     ap.add_argument("--pip-audit", action="append", default=[], metavar="名稱=結果.json")
+    ap.add_argument("--npm-audit")
     ap.add_argument("--zizmor")
     ap.add_argument("--site", action="store_true")
     ap.add_argument("--accept", help="暫時接受清單（security-accept.toml）")
@@ -347,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
         checks.append(semgrep(args.semgrep))
     if args.pip_audit:
         checks.append(pip_audit(args.pip_audit, args.accept))
+    if args.npm_audit:
+        checks.append(npm_audit(args.npm_audit))
     if args.semgrep_latest:
         checks.append(semgrep_upgrade(args.semgrep_latest, args.semgrep_latest_version or "",
                                       args.accept or "security-accept.toml"))

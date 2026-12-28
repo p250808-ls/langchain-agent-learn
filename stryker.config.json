@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "mutate": ["site/js/rules.js"],
+  "testRunner": "command",
+  "commandRunner": { "command": "python -m pytest tests/web -m rules -x -p no:cacheprovider" },
+  "ignorePatterns": [".venv", "mutants", "spec-mutants", "Claude outputs"],
+  "reporters": ["clear-text", "json"],
+  "jsonReporter": { "fileName": "js-mutation.json" },
+  "thresholds": { "high": 100, "low": 100, "break": 100 }
+}

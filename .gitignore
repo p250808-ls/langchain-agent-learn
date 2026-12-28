@@ -17,3 +17,7 @@ report.md
 examples.txt
 security.json
 .wrangler/
+node_modules/
+.stryker-tmp/
+js-mutation.json
+npm-audit.json

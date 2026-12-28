@@ -36,8 +36,8 @@ LangChain Agent 入門課：給會一點 Python、沒做過 Agent 的人自學�
 
 ## 畫面與使用體驗（避免之後大改）
 
-- 畫面照 `ux/設計.json`（使用者用網站的設計工作台做的）和 `specs/畫面.feature` 做。設計檔由使用者決定，跟規格一樣不能自己改；
-  覺得設計有問題（例如少了錯誤狀態），停下來用白話說明，由使用者回到工作台修改。
+- 畫面照 `docs/UX設計.md`、`docs/ux/畫面/` 的定案圖和 `specs/畫面.feature` 做（這個專案沒有用設計工作台的 `ux/設計.json`）。
+  設計檔由使用者決定，跟規格一樣不能自己改；覺得設計有問題（例如少了錯誤狀態），停下來用白話說明，由使用者決定怎麼改。
 - **規則程式和畫面程式分開**：金額檢查、日期解析這類規則不准寫在畫面裡，畫面只負責呼叫規則、顯示結果。
 - **畫面上給使用者看的文字集中在一個文案檔**，不要散在程式各處。
 - 設計檔裡每個畫面有幾種狀態（正常、空的、載入中、錯誤、成功），就要做出幾種，不可以省略。
@@ -110,6 +110,9 @@ uv run --group dev pytest --cov --cov-report=term --cov-report=json:coverage.jso
     --cucumberjson=report.json --junitxml=report.xml
 uv run --group dev --group mutation mutmut run && uv run --group mutation mutmut export-cicd-stats
 uv run --group dev python tools/spec_mutation.py --out spec-mutation.json      # 規格變異測試
+npm ci --ignore-scripts                                                       # JavaScript 檢查工具：照 package-lock.json 的指紋安裝
+node node_modules/@biomejs/biome/bin/biome ci --error-on-warnings             # JavaScript 寫法檢查
+uv run --group dev node node_modules/@stryker-mutator/core/bin/stryker.js run # JavaScript 變異測試（寫法不用 npx：Windows 的 uv 叫不起來）
 uv run --no-project python tools/report.py report.json --junit report.xml \
     --mutation mutants/mutmut-cicd-stats.json --coverage-json coverage.json --spec-mutation spec-mutation.json \
     --changed-since main                                                       # 中文報表（跟 CI 同一個指令）
@@ -125,13 +128,14 @@ uv run --no-project --python 3.12 --with-requirements requirements.txt python ve
 git config core.hooksPath .githooks       # 每台電腦做一次：提交前用 gitleaks 檢查金鑰（要先裝 gitleaks）
 ```
 
-CI 的「資安檢查」工作跑 gitleaks（全部歷史）、.env 檢查、bandit、Semgrep、pip-audit、zizmor，
+CI 的「資安檢查」工作跑 gitleaks（全部歷史）、.env 檢查、bandit、Semgrep、pip-audit、npm audit、zizmor，
 由 `tools/security.py` 整理成白話放進中文報表。工具沒跑完等於沒通過；報表不可以印出金鑰內容。
 工具誤報時不可以關掉檢查：說明是哪一行、為什麼是誤報，由使用者決定後只排除那一行，並在旁邊寫原因。
 暫時接受的漏洞只能列在 `security-accept.toml`（逐一寫編號、範圍和到期日，最多 30 天，過期自動擋下，不可以自動延長）；
 Semgrep 用 uvx 獨立執行，版本也固定在這個檔案。
 
-CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各跑一次；變異測試（mutmut）不支援 Windows，只在 ubuntu 跑。
+CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各跑一次；變異測試（mutmut）不支援 Windows，只在 ubuntu 跑；
+StrykerJS 和 Biome 兩邊結果一樣，也只在 ubuntu 跑。
 
 變異測試有「沒抓到」的時候：先用白話告訴使用者「哪個行為改壞了也沒人發現」，建議補哪一句規格，由使用者決定。
 規格變異測試（故意改掉規格「」裡的預期值）有「沒抓到」的時候：代表那一句的步驟沒有真的在比對這個值，
@@ -272,8 +276,8 @@ CI 的檢查一律寫成 Python 指令，不依賴 bash，ubuntu 和 windows 各
 
 ## 結構
 
-- `ux/設計.json`：畫面與流程設計（使用者用設計工作台做的）
-- `specs/`：規格（使用者的），包含 `specs/畫面.feature`
+- `docs/UX設計.md`、`docs/ux/畫面/`：畫面與流程設計（使用者定案的）
+- `specs/`：規格（使用者的），包含 `specs/畫面.feature`；檔名開頭是「草稿」的還沒生效
 - `tests/`：步驟定義與單元測試（你的）
 - `app/`：程式（你的）。改資料夾名稱前先問使用者，並同步 pyproject.toml 的 coverage 和 mutmut 設定
 - `examples/`：教材範例（Notebook 的一格一格，用 `# %%` 分格）；`verify.py` 用 `mock_server.py` 不需要金鑰就能檢查

@@ -1,5 +1,4 @@
 # language: zh-TW
-# 草稿：經使用者同意後才算數。
 # 金鑰、套件漏洞、程式寫法由 CI 的「資安檢查」工作檢查；這裡是網站本身的防護。
 
 功能: 網站的資安防護
@@ -9,10 +8,16 @@
     那麼 網站設定「<設定>」是「<內容>」
 
     例子:
-      | 頁面 | 設定                   | 內容        |
-      | 首頁 | X-Content-Type-Options | nosniff     |
-      | 首頁 | Referrer-Policy        | no-referrer |
-      | 首頁 | X-Frame-Options        | DENY        |
+      | 頁面        | 設定                   | 內容        |
+      | 首頁        | X-Content-Type-Options | nosniff     |
+      | 首頁        | Referrer-Policy        | no-referrer |
+      | 首頁        | X-Frame-Options        | DENY        |
+      | 第 6 章     | X-Content-Type-Options | nosniff     |
+      | 第 6 章     | Referrer-Policy        | no-referrer |
+      | 第 6 章     | X-Frame-Options        | DENY        |
+      | 第 6 章測驗 | X-Content-Type-Options | nosniff     |
+      | 第 6 章測驗 | Referrer-Policy        | no-referrer |
+      | 第 6 章測驗 | X-Frame-Options        | DENY        |
 
   場景大綱: 只能載入自己網站的內容
     當 讀取網站的內容安全設定
@@ -44,4 +49,4 @@
   場景: 網站檔案裡沒有金鑰和 .env
     當 檢查產生的網站資料夾
     那麼 看起來像金鑰的內容有「0」個
-    而且 檔名是「.env」的檔案有「0」個
+    而且 網站裡只有這幾種檔案「.css、.html、.js、.svg、.txt、.woff2、_headers」

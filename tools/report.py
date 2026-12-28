@@ -19,6 +19,7 @@
 - --spec-mutation：tools/spec_mutation.py 產生的結果（故意改掉規格裡的預期值，看測試會不會變紅）。
   有值改掉以後測試照樣通過、或結果檔不在（沒跑完），都不能合併；
   沒被檢查的「那麼」句和句型固定的字只列出來（數字分開寫），不擋合併
+- --js-mutation、--js-lint：JavaScript 的變異測試（StrykerJS 的 js-mutation.json）和寫法檢查（Biome 那一步的結果）
 - --base：這次修改是跟哪個版本比（git 的版本代號）。有給的話，報表會比對改到的步驟檔：
   新增的句型列出來；改掉或刪掉已經存在的句型（包括它用到的共用程式被改了）特別標出來，
   並列出用到這個句型的規格句子。兩種都只標出來，不會擋下合併
@@ -289,6 +290,7 @@ def build(
     examples: tuple[int, int] | None = None,
     examples_missing: bool = False,
     not_started: list[str] | None = None,
+    javascript: tuple[list[str], list[str], bool] = ([], [], True),
 ) -> tuple[str, bool]:
     skipped = skipped or []
     changed_specs = [p for p in changed if kind(p) == "規格"]
@@ -413,6 +415,10 @@ def build(
         guard_lines.append(f"| {'✅' if ok else '❌'} 覆蓋率 | 有 {shown:g}% 的程式被測試跑到"
                            + ("" if ok else f"（門檻 {fail_under:g}%）：沒跑到的程式碼沒人把關") + " |")
 
+    js_rows, js_details, js_ok = javascript
+    guards_ok &= js_ok
+    guard_lines += js_rows
+
     # 範例程式（verify.py）：沒有結果就是沒跑完，算沒通過
     if examples_missing:
         guards_ok = False
@@ -498,8 +504,50 @@ def build(
     if guard_lines:
         out += ["### 防止「改 A 壞 B」的自動檢查", "", "| 檢查 | 結果 |", "|---|---|", *guard_lines, ""]
     out += spec_lines
+    out += js_details
     out += security_text
     return "\n".join(out), all_ok
+
+
+def javascript_checks(mutation: str | None, lint: str | None) -> tuple[list[str], list[str], bool]:
+    """JavaScript 的兩項檢查：變異測試（StrykerJS）和寫法（Biome）。回傳（表格的列, 沒抓到的清單, 有沒有通過）。
+
+    沒指定就不列（Windows 不跑這兩項）。有指定、結果卻不在或看不懂，就是沒跑完，算沒通過。
+    """
+    rows, details, ok = [], [], True
+    if mutation is not None:
+        name = "JavaScript 變異測試"
+        try:
+            files = json.loads(Path(mutation).read_text(encoding="utf-8"))["files"]
+            mutants = [(path, m) for path, file in files.items() for m in file["mutants"]]
+            # 只有「抓到」和「改壞後跑不完」算有抓到；沒抓到、沒測到、被忽略、出錯都不算
+            missed = [(path, m) for path, m in mutants if m["status"] not in ("Killed", "Timeout")]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            mutants = missed = None
+        if mutants is None:
+            ok = False
+            rows.append(f"| ❌ {name} | **StrykerJS 沒有跑完**（沒有產生結果，或結果看不懂）："
+                        "不知道改壞規則時測試抓不抓得到 |")
+        elif not mutants:
+            ok = False
+            rows.append(f"| ❌ {name} | **一次都沒有把程式改壞**：沒有真的檢查到，請 AI 查明原因 |")
+        else:
+            ok = not missed
+            rows.append(f"| {'✅' if ok else '❌'} {name} | 故意把程式改壞 {len(mutants)} 次，"
+                        f"測試抓到 {len(mutants) - len(missed)} 次"
+                        + ("" if ok else f"，**有 {len(missed)} 次沒抓到**：代表規格或測試有漏洞") + " |")
+        if missed:
+            details += [f"### ❌ JavaScript 變異測試：有 {len(missed)} 次沒抓到", "",
+                        "下面這些地方改壞了，測試還是通過（或沒有測到）。請 AI 說明原因、建議補哪個場景：", ""]
+            details += [f"- `{path}` 第 {m.get('location', {}).get('start', {}).get('line', '?')} 行"
+                        f"（{m.get('mutatorName', '?')}，{m['status']}）" for path, m in missed]
+            details.append("")
+    if lint is not None:
+        passed = lint == "success"
+        ok &= passed
+        rows.append("| ✅ JavaScript 寫法 | Biome 沒有發現問題 |" if passed else
+                    "| ❌ JavaScript 寫法 | **Biome 沒通過或沒有跑完**：請 AI 查看這次執行的紀錄並修正 |")
+    return rows, details, ok
 
 
 def _security_render(checks: list[dict]) -> str:
@@ -550,6 +598,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--changed", nargs="*", default=[])
     ap.add_argument("--base")
     ap.add_argument("--spec-mutation")
+    ap.add_argument("--js-mutation")
+    ap.add_argument("--js-lint", help="Biome 那一步的結果（success 以外都算沒通過）")
     ap.add_argument("--security")
     ap.add_argument("--examples")
     ap.add_argument("--title", default="測試報表")
@@ -604,7 +654,8 @@ def main(argv: list[str] | None = None) -> int:
                      spec_mutation=spec, spec_mutation_missing=spec_missing,
                      security=security, security_missing=security_missing,
                      examples=examples, examples_missing=examples_missing,
-                     not_started=unbound_specs(results))
+                     not_started=unbound_specs(results),
+                     javascript=javascript_checks(args.js_mutation, args.js_lint))
 
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

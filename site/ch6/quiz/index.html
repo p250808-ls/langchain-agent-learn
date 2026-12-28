@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 6 章測驗｜LangChain Agent 入門課</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/site.css">
+<script type="module" src="/js/app.js"></script>
+</head>
+<body>
+<header class="header">
+<div class="wrap">
+<a class="brand" href="/"><span class="seal seal-logo" aria-hidden="true">學</span>LangChain Agent 入門課</a>
+<nav aria-label="網站">
+<a href="/" class="here">課程</a>
+<a href="/final/">綜合測驗</a>
+<a href="/notes/">踩坑筆記</a>
+</nav>
+</div>
+</header>
+<main class="wrap quiz">
+<noscript><p class="notice">這個網站需要開啟 JavaScript，才能換步驟和作答。</p></noscript>
+<p class="notice" id="no-save" role="status" hidden>這個瀏覽器無法記住進度</p>
+<a class="plain" href="/ch6/">回到第 6 章：建立 Agent</a>
+<nav class="tabs" aria-label="題目">
+<a href="#q1"><span class="unseen">第</span>一<span class="unseen">題</span><span class="mark"></span></a>
+<a href="#q2"><span class="unseen">第</span>二<span class="unseen">題</span><span class="mark"></span></a>
+<a href="#q3"><span class="unseen">第</span>三<span class="unseen">題</span><span class="mark"></span></a>
+<a href="#q4"><span class="unseen">第</span>四<span class="unseen">題</span><span class="mark"></span></a>
+<a href="#q5"><span class="unseen">第</span>五<span class="unseen">題</span><span class="mark"></span></a>
+</nav>
+<div data-quiz="6">
+<section class="question" id="q1" data-answer="1" hidden>
+<p class="muted">第 1 題，共 5 題</p>
+<h1 tabindex="-1">客服小幫手一執行就出錯</h1>
+<p>同事把原本呼叫模型的程式改成呼叫 Agent，結果馬上出現錯誤。他只把 model 換成 agent，其他都沒動。</p>
+<pre tabindex="0">agent = create_agent(model)
+response = agent.invoke(&quot;商品七天內可以退貨嗎？&quot;)</pre>
+<h2>你會怎麼改第二行？</h2>
+<div class="options">
+<button type="button" class="option" aria-pressed="false" data-why="外層還是列表。Agent 要的是字典，裡面有 messages 這個名稱。"><span class="letter">A</span><span class="is-code">agent.invoke([&quot;商品七天內可以退貨嗎？&quot;])</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="Agent 收的是字典，messages 裡面放訊息列表。模型可以直接收字串，Agent 不行。"><span class="letter">B</span><span class="is-code">agent.invoke({&quot;messages&quot;: [HumanMessage(content=&quot;商品七天內可以退貨嗎？&quot;)]})</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="stream 只改變回答出現的方式，傳入的格式一樣要是字典。"><span class="letter">C</span><span class="is-code">agent.stream(&quot;商品七天內可以退貨嗎？&quot;)</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="Agent 不認得 question 這個名稱，它只看 messages。"><span class="letter">D</span><span class="is-code">agent.invoke(question=&quot;商品七天內可以退貨嗎？&quot;)</span></button>
+</div>
+<div class="result" tabindex="-1" hidden>
+<div class="verdict"><span class="seal seal-solved" aria-hidden="true">解</span><strong></strong></div>
+<p></p>
+</div>
+<div class="actions"><button type="button" class="button main-button">用這個方法試試</button>
+<span class="muted hint" role="status">先選一個方法</span></div>
+</section>
+<section class="question" id="q2" data-answer="2" hidden>
+<p class="muted">第 2 題，共 5 題</p>
+<h1 tabindex="-1">客人看到一大串看不懂的資料</h1>
+<p>客服網頁應該只顯示回答，現在卻把整包訊息、編號和 token 用量都印給客人看。</p>
+<pre tabindex="0">response = agent.invoke({&quot;messages&quot;: messages})
+print(response)</pre>
+<h2>第二行要改成哪一個？</h2>
+<div class="options">
+<button type="button" class="option" aria-pressed="false" data-why="這是呼叫模型時的寫法。Agent 回傳的是字典，字典沒有 content。"><span class="letter">A</span><span class="is-code">print(response.content)</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="[0] 是第一則，會印出你自己寫的系統設定，等於把內部規則給客人看。"><span class="letter">B</span><span class="is-code">print(response[&quot;messages&quot;][0].content)</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="[-1] 是最後一則，也就是 AI 的回答，再用 content 取出文字。"><span class="letter">C</span><span class="is-code">print(response[&quot;messages&quot;][-1].content)</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="這樣還是整串訊息，客人仍然看不懂。"><span class="letter">D</span><span class="is-code">print(response[&quot;messages&quot;])</span></button>
+</div>
+<div class="result" tabindex="-1" hidden>
+<div class="verdict"><span class="seal seal-solved" aria-hidden="true">解</span><strong></strong></div>
+<p></p>
+</div>
+<div class="actions"><button type="button" class="button main-button">用這個方法試試</button>
+<span class="muted hint" role="status">先選一個方法</span></div>
+</section>
+<section class="question" id="q3" data-answer="0" hidden>
+<p class="muted">第 3 題，共 5 題</p>
+<h1 tabindex="-1">主管嫌回答等太久</h1>
+<p>回答要等 15 秒才一次出現。主管希望像聊天網站那樣，文字慢慢跑出來。你改成下面這樣，畫面卻只印出一個奇怪的物件名稱。</p>
+<pre tabindex="0">response = agent.stream(
+    {&quot;messages&quot;: messages},
+    stream_mode=&quot;messages&quot;,
+)
+print(response)</pre>
+<h2>問題出在哪裡？</h2>
+<div class="options">
+<button type="button" class="option" aria-pressed="false" data-why="stream 回傳的不是答案，而是一條會陸續送來文字的管道，要用迴圈逐段取出。"><span class="letter">A</span><span>要用迴圈，一段一段取出 token.content 再印</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="拿掉後每次送來的內容會不同，而且一樣要用迴圈才拿得到。"><span class="letter">B</span><span>stream_mode 要拿掉</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="換模型也許會快一點，但這裡的問題是沒有把文字取出來。"><span class="letter">C</span><span>模型太慢，要換一個比較快的</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="縮短問題不會改變印出物件名稱的情況。"><span class="letter">D</span><span>messages 太長，要縮短問題</span></button>
+</div>
+<div class="result" tabindex="-1" hidden>
+<div class="verdict"><span class="seal seal-solved" aria-hidden="true">解</span><strong></strong></div>
+<p></p>
+</div>
+<div class="actions"><button type="button" class="button main-button">用這個方法試試</button>
+<span class="muted hint" role="status">先選一個方法</span></div>
+</section>
+<section class="question" id="q4" data-answer="3" hidden>
+<p class="muted">第 4 題，共 5 題</p>
+<h1 tabindex="-1">這個需求需要 Agent 嗎？</h1>
+<p>行銷同事每週有 50 句商品標語要翻成英文。每句互不相關，不用查資料，也不用記住前一句。</p>
+<h2>你會建議怎麼做？</h2>
+<div class="options">
+<button type="button" class="option" aria-pressed="false" data-why="句子互不相關，記住前面的內容沒有幫助，還會增加費用。"><span class="letter">A</span><span>建立 Agent，並加上記憶，翻譯會更準</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="這件事不需要查資料，接資料庫只會多出要維護的東西。"><span class="letter">B</span><span>建立 Agent，並接上資料庫</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="50 個 Agent 做的事都一樣，只是更難管理。"><span class="letter">C</span><span>每一句建立一個 Agent，總共 50 個</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="單次、不查資料、不用記憶的工作，直接呼叫模型最簡單，也最容易找問題。"><span class="letter">D</span><span>直接呼叫模型，用系統角色固定語氣和格式</span></button>
+</div>
+<div class="result" tabindex="-1" hidden>
+<div class="verdict"><span class="seal seal-solved" aria-hidden="true">解</span><strong></strong></div>
+<p></p>
+</div>
+<div class="actions"><button type="button" class="button main-button">用這個方法試試</button>
+<span class="muted hint" role="status">先選一個方法</span></div>
+</section>
+<section class="question" id="q5" data-answer="1" hidden>
+<p class="muted">第 5 題，共 5 題</p>
+<h1 tabindex="-1">公司要從 Claude 換成 DeepSeek</h1>
+<p>程式已經寫好：先準備 model，再用 create_agent(model) 建立 Agent，最後送出客服問題。現在要換模型，而且想改得越少越好。</p>
+<h2>哪些地方需要改？</h2>
+<div class="options">
+<button type="button" class="option" aria-pressed="false" data-why="LangChain 的用處就是讓後面的程式不用跟著重寫。"><span class="letter">A</span><span>整份程式都要重寫</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="模型的名稱、金鑰和網址都在這裡。後面的 Agent 程式可以沿用，但換完要重新測試回答品質。"><span class="letter">B</span><span>.env 的金鑰與網址，以及準備 model 的那一段</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="create_agent 收到的是準備好的 model，這一行不用動。"><span class="letter">C</span><span>只要改 create_agent 那一行</span></button>
+<button type="button" class="option" aria-pressed="false" data-why="這只會讓模型自稱 DeepSeek，實際用的還是原本的模型。"><span class="letter">D</span><span>只要把系統角色改成「你是 DeepSeek」</span></button>
+</div>
+<div class="result" tabindex="-1" hidden>
+<div class="verdict"><span class="seal seal-solved" aria-hidden="true">解</span><strong></strong></div>
+<p></p>
+</div>
+<div class="actions"><button type="button" class="button main-button">用這個方法試試</button>
+<span class="muted hint" role="status">先選一個方法</span></div>
+</section>
+<section id="done" hidden>
+<div class="passed"><span class="seal seal-passed" aria-hidden="true">合格</span><h1 tabindex="-1">第 6 章的 5 題都解決了</h1></div>
+<p id="done-count"></p>
+<h2>每題學到的事</h2>
+<ol class="learned">
+<li>呼叫 Agent 要傳 {&quot;messages&quot;: 訊息列表}。</li>
+<li>回答在最後一則訊息：response[&quot;messages&quot;][-1].content。</li>
+<li>stream 要搭配迴圈，一段一段取出文字。</li>
+<li>單次問答直接呼叫模型。要用工具、記憶或多個步驟時，才用 Agent。</li>
+<li>換模型只改 .env 和準備 model 的地方，換完要重新測試。</li>
+</ol>
+<div class="actions"><a class="button main-button" href="/final/">試試綜合測驗</a>
+<button type="button" class="button button-light" id="redo">重做這 5 題</button></div>
+</section>
+</div>
+</main>
+<footer>
+<div class="sign">AI程式設計者 張司憲 <span class="seal seal-sign" aria-hidden="true">張</span></div>
+學習主題參考 YouTube 頻道「大模型教程」的影片，教材與題目重新撰寫
+</footer>
+</body>
+</html>

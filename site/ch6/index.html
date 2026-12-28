@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第 6 章：建立 Agent｜LangChain Agent 入門課</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/site.css">
+<script type="module" src="/js/app.js"></script>
+</head>
+<body>
+<header class="header">
+<div class="wrap">
+<a class="brand" href="/"><span class="seal seal-logo" aria-hidden="true">學</span>LangChain Agent 入門課</a>
+<nav aria-label="網站">
+<a href="/" class="here">課程</a>
+<a href="/final/">綜合測驗</a>
+<a href="/notes/">踩坑筆記</a>
+</nav>
+</div>
+</header>
+<main class="wrap chapter">
+<noscript><p class="notice">這個網站需要開啟 JavaScript，才能換步驟和作答。</p></noscript>
+<p class="notice" id="no-save" role="status" hidden>這個瀏覽器無法記住進度</p>
+<div class="side">
+<p class="muted">第 6 章，共 7 章</p>
+<h1><span class="seal seal-chapter" aria-hidden="true">六</span>建立 Agent</h1>
+<nav aria-label="本章步驟">
+<ol class="steps">
+<li><a href="#step-1">1<span>準備模型</span></a></li>
+<li><a href="#step-2">2<span>建立 Agent</span></a></li>
+<li><a href="#step-3">3<span>送出問題，取出回答</span></a></li>
+<li><a href="#step-4">4<span>改成逐字輸出</span></a></li>
+</ol>
+<a class="to-quiz" href="/ch6/quiz/">本章測驗（5 題）</a>
+</nav>
+</div>
+<div class="lesson" data-lesson="6">
+<section class="step" id="step-1">
+<h2 tabindex="-1">步驟 1：準備模型</h2>
+<p>Agent 自己不會產生答案，要先給它一個模型。</p>
+<div class="models"><strong>使用的模型</strong><button type="button" data-choose="Claude" aria-pressed="true">Claude</button><button type="button" data-choose="DeepSeek" aria-pressed="false">DeepSeek</button></div>
+<div class="code">
+<div class="code-bar"><span class="file">my_agent.ipynb</span><strong>新增一格</strong>
+<span class="copy-help" role="status"></span><button type="button" class="copy">複製</button></div>
+<pre tabindex="0" data-model="Claude">import os
+
+from dotenv import load_dotenv
+from langchain.chat_models import init_chat_model
+
+load_dotenv()
+
+model = init_chat_model(
+    model=&quot;claude-haiku-5-5&quot;,
+    model_provider=&quot;anthropic&quot;,
+    api_key=os.getenv(&quot;ANTHROPIC_API_KEY&quot;),
+    max_tokens=1024,  # 回答的長度上限，避免意外花太多錢
+    thinking={&quot;type&quot;: &quot;disabled&quot;},  # 先關閉思考模式，回答才會是單純的文字
+)
+</pre>
+<pre tabindex="0" data-model="DeepSeek" hidden>import os
+
+from dotenv import load_dotenv
+from langchain.chat_models import init_chat_model
+
+load_dotenv()
+
+model = init_chat_model(
+    model=&quot;deepseek-flash&quot;,
+    model_provider=&quot;openai&quot;,  # DeepSeek 相容 OpenAI 的格式
+    api_key=os.getenv(&quot;DEEPSEEK_API_KEY&quot;),
+    base_url=os.getenv(&quot;DEEPSEEK_BASE_URL&quot;),
+    max_tokens=1024,
+)
+</pre>
+</div>
+<div class="facts">
+<div><h3>這段在做什麼</h3><p class="doing" data-model="Claude">讀出 .env 裡的金鑰，連到 Claude。關閉思考模式，回答才會是單純的文字。和第 3 章相同，這個 Notebook 已經執行過，就不用再做一次。</p>
+<p class="doing" data-model="DeepSeek" hidden>讀出 .env 裡的金鑰和網址，連到 DeepSeek。它相容 OpenAI 的格式。和第 3 章相同，這個 Notebook 已經執行過，就不用再做一次。</p></div>
+<div><h3>做完應該看到什麼</h3><p>這一格不會印出文字。沒有紅色錯誤就代表設定完成。</p></div>
+</div>
+<div class="pitfall"><h3>容易踩到的坑</h3><p>出現找不到金鑰時，先看檔名是不是變成 .env.txt。Windows 預設會把副檔名藏起來。</p></div>
+<div class="actions"><a class="button main-button" href="#step-2">完成，下一步</a>
+<a class="plain" href="/notes/">結果不一樣？查踩坑筆記</a></div>
+</section>
+<section class="step" id="step-2" hidden>
+<h2 tabindex="-1">步驟 2：建立 Agent</h2>
+<p>之後要加工具、記憶，都是加在這一層。</p>
+<div class="code">
+<div class="code-bar"><span class="file">my_agent.ipynb</span><strong>新增一格</strong>
+<span class="copy-help" role="status"></span><button type="button" class="copy">複製</button></div>
+<pre tabindex="0">from langchain.agents import create_agent
+
+agent = create_agent(model)</pre>
+</div>
+<div class="facts">
+<div><h3>這段在做什麼</h3><p class="doing">把模型裝進 Agent。這裡先做一台最簡單的車。</p></div>
+<div><h3>做完應該看到什麼</h3><p>不會印出文字，也不會產生費用，因為還沒有送出問題。</p></div>
+</div>
+<div class="actions"><a class="button main-button" href="#step-3">完成，下一步</a>
+<a class="plain" href="/notes/">結果不一樣？查踩坑筆記</a></div>
+</section>
+<section class="step" id="step-3" hidden>
+<h2 tabindex="-1">步驟 3：送出問題，取出回答</h2>
+<p>呼叫 Agent 的格式和呼叫模型不同，這是最多人出錯的地方。</p>
+<div class="code">
+<div class="code-bar"><span class="file">my_agent.ipynb</span><strong>新增一格</strong>
+<span class="copy-help" role="status"></span><button type="button" class="copy">複製</button></div>
+<pre tabindex="0">from langchain_core.messages import HumanMessage, SystemMessage
+
+messages = [
+    SystemMessage(content=&quot;你是客服，用三句話以內回答。&quot;),
+    HumanMessage(content=&quot;商品七天內可以退貨嗎？&quot;),
+]
+
+response = agent.invoke({&quot;messages&quot;: messages})
+print(response[&quot;messages&quot;][-1].content)</pre>
+</div>
+<div class="facts">
+<div><h3>這段在做什麼</h3><p class="doing">把訊息列表放進字典，再從結果取出最後一則，也就是 AI 的回答。</p></div>
+<div><h3>做完應該看到什麼</h3><p>三句話以內的客服回答。</p></div>
+</div>
+<div class="pitfall"><h3>容易踩到的坑</h3><p><code>messages</code> 少打一個 <code>s</code> 時，程式不會說名稱打錯，而是把<strong>沒有問題的空白內容</strong>送出去。結果很奇怪時，先檢查這個字。</p></div>
+<div class="actions"><a class="button main-button" href="#step-4">完成，下一步</a>
+<a class="plain" href="/notes/">結果不一樣？查踩坑筆記</a></div>
+</section>
+<section class="step" id="step-4" hidden>
+<h2 tabindex="-1">步驟 4：改成逐字輸出</h2>
+<div class="code">
+<div class="code-bar"><span class="file">my_agent.ipynb</span><strong>新增一格</strong>
+<span class="copy-help" role="status"></span><button type="button" class="copy">複製</button></div>
+<pre tabindex="0">for token, metadata in agent.stream(
+    {&quot;messages&quot;: messages},
+    stream_mode=&quot;messages&quot;,
+):
+    if token.content:
+        print(token.content, end=&quot;&quot;)</pre>
+</div>
+<div class="facts">
+<div><h3>這段在做什麼</h3><p class="doing">每次會拿到兩樣東西：<code>token</code> 是一小段回答，<code>metadata</code> 是執行資訊，先不用管。空的片段就跳過。</p></div>
+<div><h3>做完應該看到什麼</h3><p>同樣的回答，但文字一段一段出現。</p></div>
+</div>
+<div class="compare"><h3>模型和 Agent 的寫法差別</h3>
+<table class="grid grid-compare" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader"></th><th scope="col" role="columnheader">呼叫模型</th><th scope="col" role="columnheader">呼叫 Agent</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><th scope="row" role="rowheader">傳入</th><td role="cell" data-label="呼叫模型"><code>messages</code></td><td role="cell" data-label="呼叫 Agent"><code>{&quot;messages&quot;: messages}</code></td></tr>
+<tr role="row"><th scope="row" role="rowheader">取出回答</th><td role="cell" data-label="呼叫模型"><code>response.content</code></td><td role="cell" data-label="呼叫 Agent"><code>response[&quot;messages&quot;][-1].content</code></td></tr>
+<tr role="row"><th scope="row" role="rowheader">串流</th><td role="cell" data-label="呼叫模型"><code>model.stream(messages)</code></td><td role="cell" data-label="呼叫 Agent"><code>agent.stream(…, stream_mode=&quot;messages&quot;)</code></td></tr>
+</tbody></table>
+</div>
+<div class="actions"><a class="button main-button" href="/ch6/quiz/">開始本章測驗</a>
+<a class="plain" href="/notes/">結果不一樣？查踩坑筆記</a></div>
+</section>
+<details class="errors">
+<summary>常見錯誤<span class="muted">這一章 3 種</span></summary>
+<table class="grid" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">你看到什麼</th><th scope="col" role="columnheader">原因</th><th scope="col" role="columnheader">怎麼辦</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><td role="cell" data-label="你看到什麼"><code>Expected dict, got …</code></td><td role="cell" data-label="原因">直接傳了文字或列表</td><td role="cell" data-label="怎麼辦">改成 <code>{&quot;messages&quot;: 訊息列表}</code></td></tr>
+<tr role="row"><td role="cell" data-label="你看到什麼"><code>&#x27;dict&#x27; object has no attribute &#x27;content&#x27;</code></td><td role="cell" data-label="原因">用了呼叫模型的寫法</td><td role="cell" data-label="怎麼辦">改用 <code>response[&quot;messages&quot;][-1].content</code></td></tr>
+<tr role="row"><td role="cell" data-label="你看到什麼"><code>ANTHROPIC_API_KEY</code> 正確，回答卻和問題無關或出現錯誤</td><td role="cell" data-label="原因"><code>messages</code> 打錯字</td><td role="cell" data-label="怎麼辦">檢查字典裡的名稱</td></tr>
+</tbody></table>
+</details>
+</div>
+</main>
+<footer>
+<div class="sign">AI程式設計者 張司憲 <span class="seal seal-sign" aria-hidden="true">張</span></div>
+學習主題參考 YouTube 頻道「大模型教程」的影片，教材與題目重新撰寫
+</footer>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "langchain-agent-learn-checks",
+  "description": "只在檢查時使用的 JavaScript 工具，不會放進網站",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@stryker-mutator/core": "10.2.0",
+    "axe-core": "4.14.1"
+  },
+  "overrides": {
+    "minimatch": "11.0.22",
+    "qs": "6.17.2"
+  }
+}

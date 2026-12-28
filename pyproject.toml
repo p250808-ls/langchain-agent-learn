@@ -11,6 +11,8 @@ dev = [
     "pytest-bdd>=8",        # 讓中文 .feature 規格直接變成測試
     "pytest-cov>=6",        # 覆蓋率
     "ruff>=0.8",            # 靜態檢查
+    "playwright>=1.60",     # 用真的瀏覽器檢查畫面（用電腦裡的 Chrome，不另外下載瀏覽器）
+    "fonttools[woff]>=4.60",  # 挑出網站用到的字，做成小的字體檔
 ]
 mutation = ["mutmut>=3"]    # 變異測試
 security = [
@@ -25,6 +27,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
 disable_test_id_escaping_and_forfeit_all_rights_to_community_support = true
+markers = ["rules: 直接檢查 site/js/rules.js，不開瀏覽器（變異測試用）"]
 
 [tool.coverage.run]
 source = ["app"]
@@ -49,8 +52,13 @@ select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.mutmut]
 source_paths = ["app/"]
-pytest_add_cli_args_test_selection = ["tests/"]
-also_copy = ["specs/", "docs/", "examples/"]
+# 只用檢查 app/ 的測試來抓。其他測試檢查守門員、樣式和 JavaScript，不算在這裡；全部測試由 pytest 另外跑
+pytest_add_cli_args_test_selection = [
+    "tests/test_content.py",
+    "tests/test_規格_教材與題庫.py",
+    "tests/test_規格_成績等第.py",
+]
+also_copy = ["specs/", "docs/", "examples/", "site/"]
 
 [tool.uv]
 package = false
