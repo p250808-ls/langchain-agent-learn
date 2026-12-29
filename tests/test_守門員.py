@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -1961,3 +1962,139 @@ def test_使用者在視窗同意的修改_動作成功_算同意過(project):
     project.write("CLAUDE.md", "# 新規則\n")
     assert "停下來" not in project.done()
     assert project.edit("app/a.py")[0] == "放行"
+
+
+# ---- 二十七、救不回來、關掉保護、改 GitHub 設定：不管有沒有提到關卡都要問人 ----
+
+GONE, FORCED, GONE_BRANCH = "刪掉就救不回來", "會蓋掉 GitHub 上的紀錄", "會刪掉 GitHub 上的分支"
+LOST, PROTECT, CHECKS = "沒合併的內容會不見", "會改專案的保護或設定", "會停用 GitHub 的檢查"
+KEYS, HOOKS_OFF, MERGE = "會改 GitHub 的金鑰或變數", "會改提交前的檢查", "合併由你決定"
+HIDDEN_WRITE = "看不出會改 GitHub 的什麼"
+
+OUTWARD = [
+    ("gh repo delete a/b --yes", GONE), ("gh api -X DELETE repos/a/b", GONE),
+    ("gh api repos/a/b --method=DELETE", GONE), ("gh api -XDELETE /repos/a/b", GONE),
+    ("gh api -X delete https://api.github.com/repos/a/b", GONE),
+    ("git push --force", FORCED), ("git push -f origin main", FORCED), ("git push -uf origin x", FORCED),
+    ("git push --force-with-lease origin x", FORCED), ("git push --force-with-lease=x:abc origin x", FORCED),
+    ("git push origin +main", FORCED), ("git push --mirror", FORCED), ("git -C . push --force", FORCED),
+    ("gh api -X PATCH repos/a/b/git/refs/heads/main -f sha=x -F force=true", FORCED),
+    ("gh repo sync a/b --force", FORCED),
+    ("git push origin --delete x", GONE_BRANCH), ("git push -d origin x", GONE_BRANCH),
+    ("git push origin :x", GONE_BRANCH), ("git push --prune origin", GONE_BRANCH),
+    ("gh api -X DELETE repos/a/b/git/refs/heads/x", GONE_BRANCH), ("gh pr close 3 --delete-branch", GONE_BRANCH),
+    ("git branch -D x", LOST), ("git branch -d -f x", LOST), ("git branch --delete --force x", LOST),
+    ("gh api -X DELETE repos/a/b/branches/main/protection", PROTECT), ("gh api -X PUT repos/a/b/rulesets/3", PROTECT),
+    ("gh api -X DELETE repos/a/b/rulesets/3", PROTECT), ("gh api -X PATCH repos/a/b -f visibility=public", PROTECT),
+    ("gh api repos/a/b -F private=false", PROTECT), ("gh repo edit a/b --visibility public", PROTECT),
+    ("gh repo archive a/b", PROTECT), ("gh repo edit --visibility=private", PROTECT),
+    ("gh workflow disable ci.yml", CHECKS), ("gh -R a/b workflow disable 3", CHECKS),
+    ("gh api -X PUT repos/a/b/actions/workflows/3/disable", CHECKS),
+    ("gh api -X PUT repos/a/b/actions/permissions -F enabled=false", CHECKS),
+    ("gh secret set K --body x", KEYS), ("gh secret delete K", KEYS), ("gh variable set K --body x", KEYS),
+    ("gh variable delete K", KEYS), ("gh api -X PUT repos/a/b/actions/secrets/K --input k.json", KEYS),
+    ("gh api -X DELETE repos/a/b/actions/variables/K", KEYS),
+    ("git config core.hooksPath /dev/null", HOOKS_OFF), ("git config --unset core.hookspath", HOOKS_OFF),
+    ("git config --global core.hooksPath x", HOOKS_OFF), ("git config set core.hooksPath x", HOOKS_OFF),
+    ("git -c core.hooksPath=/dev/null commit -m x", HOOKS_OFF),
+    ("gh -R a/b pr merge 3", MERGE), ("gh pr -R a/b merge 3", MERGE), ("gh --repo=a/b pr merge 3", MERGE),
+    ("gh pr merge 3 -R a/b", MERGE), ("gh 2>/dev/null pr merge 3", MERGE), ("timeout -k 5 10 gh pr merge 3", MERGE),
+    ("gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { id } }'", MERGE),
+    ("gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'", MERGE),
+    ("gh api graphql -f query='mutation { deleteBranchProtectionRule(input: {}) { clientMutationId } }'", PROTECT),
+    ("gh api graphql --input q.json", HIDDEN_WRITE), ("gh api graphql -F query=@q.graphql", HIDDEN_WRITE),
+    ("gh api -X DELETE \"$URL\"", HIDDEN_WRITE),
+]
+
+
+@pytest.mark.parametrize(("command", "why"), OUTWARD)
+def test_救不回來_關掉保護_改設定_都要問人(project, command, why):
+    answer, reason = project.bash(command)
+    assert answer == "問人", "沒有問人就放行了"
+    assert reason.startswith("🔴"), reason
+    assert why in reason
+
+
+@pytest.mark.parametrize(("tool", "front"), [
+    *FRONTS, ("Bash", "cd app && "), ("Bash", "env X=1 "), ("Bash", "sudo "), ("Bash", "ls | xargs "),
+    ("PowerShell", "$x = "), ("PowerShell", "exit "),
+])
+@pytest.mark.parametrize("command", ["gh repo delete a/b --yes", "git push --force", "gh -R a/b pr merge 3"])
+def test_前面多了別的字_救不回來的動作照樣問人(project, tool, front, command):
+    answer, reason = project.ask(tool, command=in_front(front, command))
+    assert answer == "問人", reason
+
+
+@pytest.mark.parametrize("command", [
+    "bash -c 'git push --force'", "echo $(gh repo delete a/b --yes)", "bash <<'EOF'\ngit push --force\nEOF",
+    "eval 'git push --force'", "echo \"`git push --force`\"", "git push --force '",
+])
+def test_包在別的指令裡_救不回來的動作照樣問人(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "問人", reason
+
+
+@pytest.mark.parametrize("command", [
+    "git push", "git push -u origin feat/x", "git push origin feat/x --tags", "git push --follow-tags",
+    "git push --force-if-includes origin x", "git push -o ci.skip origin x", "git push --porcelain",
+    "git push --progress",
+    "git branch -d x", "git branch --list", "git branch new", "git merge x", "git fetch --prune",
+    "git config core.hooksPath", "git config --get core.hooksPath", "git config user.name x", "git config --list",
+    "gh pr create --title 'gh pr merge 3' --body x", "gh pr close 3", "gh pr comment 3 -b 'git push --force'",
+    "gh issue edit 3 --body x", "gh secret list", "gh variable list", "gh workflow list", "gh workflow run ci.yml",
+    "gh repo view a/b", "gh repo clone a/b", "gh repo sync", "gh api repos/a/b",
+    "gh api repos/a/b/branches/main/protection",
+    "gh api -X GET repos/a/b/rulesets", "gh api -X PATCH repos/a/b/issues/3 -f body=x",
+    "gh api repos/a/b/issues/3/comments -f body='gh repo delete'", "gh api repos/a/b/actions/secrets",
+    "gh api graphql -f query='query { viewer { login } }'", "echo 'git push --force'",
+    "gh api graphql -f query='query { repository { branchProtectionRules { totalCount } } }'",
+    "git commit -m 'gh repo delete a/b；git push --force'", "grep -rn 'gh secret set' app", "gh pr view 3",
+])
+def test_平常的推送_查詢_留言_照常放行(project, command):
+    answer, reason = project.bash(command)
+    assert answer == "放行", reason
+
+
+@pytest.mark.parametrize("command", [
+    "git push --force", "gh repo delete a/b --yes", "git branch -D x", "gh secret set K --body x",
+    "gh -R a/b pr merge 3", "git config core.hooksPath x",
+])
+def test_還原的那一輪_救不回來的動作_和以前一樣擋下(restoring, command):
+    answer, reason = restoring.bash(command)
+    assert answer == "擋下", reason
+
+
+def test_同時會改關卡時_照樣擋下(project):
+    assert project.bash("git push --force; rm CLAUDE.md")[0] == "擋下"
+
+
+@pytest.mark.parametrize("name", ["ruff.toml", ".ruff.toml", "pytest.toml", ".pytest.toml", ".npmrc",
+                                  "npm-shrinkwrap.json"])
+def test_漏掉的設定檔_新增或修改都要問人(project, name):
+    assert project.edit(name)[0] == "問人"
+    assert project.bash(f"echo x > {name}")[0] == "擋下"
+
+
+@pytest.mark.parametrize("name", ["/verify.py", "**/ruff.toml", "**/.ruff.toml", "**/pytest.toml", "**/.pytest.toml",
+                                  "**/.npmrc", "**/npm-shrinkwrap.json"])
+def test_專案設定_編輯漏掉的檔案也會問人(name):
+    asks = json.loads((HOOKS.parent / "settings.json").read_text(encoding="utf-8"))["permissions"]["ask"]
+    assert f"Edit({name})" in asks
+
+
+@pytest.mark.parametrize("command", ["python /tmp/verify.py CLAUDE.md", "python app/verify.py CLAUDE.md"])
+def test_名字叫_verify_的程式_不算專案固定的檢查(project, command):
+    assert project.bash(command)[0] == "問人"
+
+
+def test_規則檔寫的範例程式檢查_照常放行(project):
+    command = "uv run --no-project --python 3.12 --with-requirements requirements.txt python verify.py"
+    assert project.bash(command)[0] == "放行"
+
+
+@pytest.mark.parametrize("text", ["gh api graphql -f q='" + "mutation " * 20000 + "'", "git push " + "+a " * 40000,
+                                  "echo " + "$(git push " * 2000, "uv " * 40000, "gh api -X" + " " * 80000])
+def test_很長的指令_很快就判斷完(text):
+    began = time.monotonic()
+    guard.outward(text, "Bash")
+    assert time.monotonic() - began < 10
