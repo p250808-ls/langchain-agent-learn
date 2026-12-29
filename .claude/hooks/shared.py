@@ -63,7 +63,7 @@ CHECKERS = {"pytest", "ruff", "mutmut", "bandit", "pip-audit", "zizmor", "gitlea
 FIX_OPTIONS = {"--fix", "--write", "--apply", "--apply-unsafe", "--fix-only", "--autofix", "--unsafe"}
 OUT_OPTIONS = {"-o", "--out", "--output", "--report-path", "--json-output", "--junitxml", "--cucumberjson",
                "--basetemp", "--output-file"}
-SAFE_SCRIPTS = re.compile(r"(^|/)(tools/(spec_mutation|report|eol_check|security|check_env)|verify)\.py$")
+SAFE_SCRIPTS = re.compile(r"(^|/)tools/(spec_mutation|report|eol_check|security|check_env)\.py$|^(\./)?verify\.py$")
 FIXED_CHECKS = re.compile(r"^(\./)?tools/(spec_mutation|report|eol_check|check_env)\.py$")
 HOOK_SCRIPTS = re.compile(r"(^|/)\.claude/hooks/")
 XARGS_OPTIONS_WITH_VALUE = {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--arg-file", "--delimiter",

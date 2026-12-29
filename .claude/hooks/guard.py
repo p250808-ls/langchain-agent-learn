@@ -9,6 +9,7 @@ CLAUDE.md、這個守門員本身）是防止改 A 壞 B 的機制。AI 如果�
   - 更新套件鎖定檔（uv lock、npm install）→ 先在暫存資料夾試跑，列出套件增減，再問人。
   - 不確定會不會改到的程式，指令裡又提到規格或關卡 → 問人。
   - 合併 PR、一次改掉整個資料夾的 git 指令 → 問人。
+  - 救不回來的動作、關掉保護、改 GitHub 的設定和金鑰（見 outward）→ 問人，不管有沒有提到規格或關卡。
   - 用指令、排程或別的對話送出使用者的關鍵字，或用指令另開 Claude → 直接擋下。
   - 在設定檔寫入「關掉所有守門員」、拿掉守門員的設定，或把設定檔改成壞掉的格式 → 直接擋下。
 二、比對內容（每個動作的前後、動作失敗時、使用者送出訊息時、這一輪結束時）
@@ -56,6 +57,7 @@ from shared import (
     covers,
     expand_known,
     flatten,
+    git_parts,
     judge_text,
     keywords,
     load_record,
@@ -80,16 +82,17 @@ from shared import (
 # 規格和設計：.feature、ux/ 底下的設計檔，
 # 加上這個專案的設計文件（docs/UX設計.md、docs/網站規格.md、docs/ux/、docs/題庫.json）
 SPEC = re.compile(r"(\.feature$|(^|/)ux/.+\.json$|(^|/)docs/(ux設計\.md$|網站規格\.md$|ux/|題庫\.json$))")
-TEST_CONFIG = r"\.coveragerc|\.?pytest\.ini|setup\.cfg|tox\.ini|conftest\.py"
+TEST_CONFIG = r"\.coveragerc|\.?pytest\.(ini|toml)|\.?ruff\.toml|setup\.cfg|tox\.ini|conftest\.py"
 # 資安檢查的設定檔：提交前的檢查、整理結果的程式、各工具的排除設定
 SECURITY_CONFIG = (r"\.githooks/|tools/security\.py$|security-accept\.toml$|\.gitleaks\.toml$|\.gitleaksignore$|"
                    r"\.semgrepignore$|zizmor\.ya?ml$")
 # 套件清單和鎖定檔、JavaScript 檢查（Biome、StrykerJS）的設定、哪些檔案不提交
-PACKAGE_CONFIG = (r"package\.json|package-lock\.json|uv\.lock|\.gitignore|biome\.jsonc?|"
-                  r"\.?stryker\.(conf|config)\.(json|js|mjs|cjs)")
+PACKAGE_CONFIG = (r"package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc|uv\.lock|\.gitignore|"
+                  r"biome\.jsonc?|\.?stryker\.(conf|config)\.(json|js|mjs|cjs)")
 GATES = re.compile(
     r"(^|/)(\.github/workflows/|\.claude/|pyproject\.toml$|tools/report\.py$|tools/spec_mutation\.py$|"
-    r"tools/eol_check\.py$|claude\.md$|" + SECURITY_CONFIG + r"|(" + TEST_CONFIG + r"|" + PACKAGE_CONFIG + r")$)"
+    r"tools/eol_check\.py$|claude\.md$|" + SECURITY_CONFIG
+    + r"|(" + TEST_CONFIG + r"|" + PACKAGE_CONFIG + r")$)"
 )
 # 守門員和測試鎖自己的紀錄：AI 用任何工具都不可以改，同意也不行
 RECORD = re.compile(r"(^|/)(\.claude/(guard|test-lock)|claude-guard)(/|$)")
@@ -354,6 +357,120 @@ def merges_pr(cmd: str, shell: str) -> bool:
     return False
 
 
+# ---- 救不回來、關掉保護、改 GitHub 設定：認得的寫法一定問人，視窗寫出原因 ----
+
+MERGE, GONE, FORCED = "合併由你決定", "刪掉就救不回來", "會蓋掉 GitHub 上的紀錄"
+GONE_BRANCH, LOST, PROTECT = "會刪掉 GitHub 上的分支", "沒合併的內容會不見", "會改專案的保護或設定"
+CHECKS_OFF, KEYS, HOOKS_OFF = "會停用 GitHub 的檢查", "會改 GitHub 的金鑰或變數", "會改提交前的檢查"
+HIDDEN_WRITE = "看不出會改 GitHub 的什麼"
+# 後面才是真正執行的程式
+WRAPPERS = {"uv", "run", "xargs", "command", "winpty", "env", "sudo", "nohup", "exec", "time", "exit", "timeout"}
+GH_ACTIONS = {"pr merge": MERGE, "repo delete": GONE, "workflow disable": CHECKS_OFF,
+              **dict.fromkeys(("repo edit", "repo archive", "repo unarchive", "repo rename"), PROTECT),
+              **{f"{group} {verb}": KEYS for group in ("secret", "variable") for verb in ("set", "delete", "remove")}}
+# gh 的選項後面接一個值的：跳過那個值，才找得到真正的子指令
+GH_WITH_VALUE = {"-R", "--repo", "-X", "--method", "-f", "-F", "--field", "--raw-field", "--input", "-H", "--header",
+                 "-q", "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"}
+# gh api 的網址（方法不是 GET 時）：由上往下比，符合第一個就停
+API_ACTIONS = ((r"/pulls/\d+/merge$|/merges$", MERGE), (r"/(secrets|variables)(/|$)", KEYS),
+               (r"/actions/permissions|/actions/workflows/[^/]+/disable$", CHECKS_OFF),
+               (r"/protection(/|$)|/rulesets(/|$)", PROTECT))
+WHOLE_REPO = re.compile(r"^(https://[^/]+/)?/?repos/[^/]+/[^/]+/?$")
+GRAPHQL_MERGE = re.compile(r"mergePullRequest|enablePullRequestAutoMerge|mergeBranch|enqueuePullRequest")
+GRAPHQL_CHANGE = re.compile(r"branchProtection|ruleset|updateRepository|archiveRepository|deleteRef|updateRef|"
+                            r"createCommitOnBranch", re.I)
+
+
+def outward(cmd: str, shell: str, depth: int = 0) -> list[str]:
+    """指令裡有哪些救不回來、關掉保護或改 GitHub 設定的動作：回傳要問人的原因（沒有就是空的）。"""
+    powershell = shell == "PowerShell"
+    text, bodies = flatten(cmd.replace("\r\n", "\n"), powershell)
+    parts = segments(text)
+    if parts is None or depth > 3:           # 切不開：照空白切，看得出來的還是要問
+        parts, bodies = [cmd.split()[n:] for n, w in enumerate(cmd.split()) if program(w) in ("gh", "git")], []
+        return list(dict.fromkeys(why for part in parts for why in part_outward(part)))
+    inside = substitutions(text) + [s for body, runs in bodies if runs for s in substitutions(body)]
+    found: list[str] = []
+    for part in parts:
+        args, _, ins = redirects(command_part(program_first(part, powershell)))
+        args = args[2:] if powershell and args[1:2] == ["="] else args
+        found += part_outward(args)
+        if args and program(args[0]) in SHELLS | WRAPPERS | {"eval", "iex", "invoke-expression"}:
+            inside += [a for a in args[1:] if " " in a]                    # bash -c '…'
+            inside += [bodies[int(i[3:])][0] for i in ins if re.fullmatch(r"@內文\d+", i)]
+    found += [why for piece in inside for why in outward(piece, shell, depth + 1)]
+    return list(dict.fromkeys(found))
+
+
+def part_outward(args: list[str]) -> list[str]:
+    """一個程式和它的參數。"""
+    first = 0
+    while first < len(args) - 1 and (program(args[first]) in WRAPPERS or re.match(r"\d+[smhd]?$|\w+=", args[first])
+                                     or first and args[first].startswith("-")):
+        first += 1
+    args = args[first:]
+    name = program(args[0]) if args else ""
+    return gh_outward(args[1:]) if name == "gh" else git_outward(args) if name == "git" else []
+
+
+def gh_outward(args: list[str]) -> list[str]:
+    words = [a for i, a in enumerate(args) if not a.startswith("-") and not (i and args[i - 1] in GH_WITH_VALUE)]
+    if words[:1] == ["api"]:
+        return api_outward(args, "".join(words[1:2]))
+    sub = " ".join(words[:2])
+    if sub == "pr close" and {"-d", "--delete-branch"} & set(args):
+        return [GONE_BRANCH]
+    if sub == "repo sync" and "--force" in args:
+        return [FORCED]
+    return [GH_ACTIONS[sub]] if sub in GH_ACTIONS else []
+
+
+def api_outward(args: list[str], url: str) -> list[str]:
+    """gh api：看方法和網址。查詢（GET）不問。"""
+    given = " ".join(args)
+    sends = any(re.match(r"-[fF]|--(raw-)?field|--input", a) for a in args)
+    method = re.search(r"(?:^|\s)(?:-X|--method)[ =]?\s*[\"']?([A-Za-z]+)", given)
+    kind = method[1].upper() if method else "POST" if sends else "GET"
+    if re.fullmatch(r"/?graphql", url):
+        if re.search(r"--input|(^|[\s=])query=@", given):
+            return [HIDDEN_WRITE]            # 內容在別的檔案裡
+        if "mutation" not in given:
+            return []                        # 只是查詢
+        return [MERGE] if GRAPHQL_MERGE.search(given) else [PROTECT] if GRAPHQL_CHANGE.search(given) else []
+    if kind == "GET":
+        return []
+    if "$" in url:
+        return [HIDDEN_WRITE]
+    path = url.split("?")[0]
+    if WHOLE_REPO.match(path):
+        return [GONE if kind == "DELETE" else PROTECT]
+    if "/git/refs" in path and (kind == "DELETE" or "force=true" in given):
+        return [GONE_BRANCH if kind == "DELETE" else FORCED]
+    return next(([why] for pattern, why in API_ACTIONS if re.search(pattern, path)), [])
+
+
+def git_outward(args: list[str]) -> list[str]:
+    sub, rest = git_parts(args)
+    front = args[1:len(args) - len(rest)]
+    found = [HOOKS_OFF] if re.search(r"(^|\s)-c\s*core\.hookspath=", " ".join(front), re.I) else []
+    short = "".join(a[1:] for a in rest if re.fullmatch(r"-[A-Za-z]+", a))               # -uf 是 -u 加 -f
+    words = [a for a in rest if not a.startswith("-")]
+    if sub == "push":
+        # git 認得沒寫完的選項（--forc）；--force-if-includes 自己不會強制推送
+        forced = "f" in short or any(re.match(r"--(for(c|ce|ce-w.*)?|mi\w*)(=|$)", a) for a in rest)
+        gone = "d" in short or any(re.match(r"--(de\w*|pru\w*)$", a) for a in rest)
+        found += [FORCED] * (forced or any(w.startswith("+") for w in words))
+        found += [GONE_BRANCH] * (gone or any(w.startswith(":") and len(w) > 1 for w in words))
+    elif sub == "branch":
+        delete, force = "d" in short or "--delete" in rest, "f" in short or "--force" in rest
+        found += [LOST] * ("D" in short or (delete and force))
+    elif sub == "config" and "core.hookspath" in [w.lower() for w in words]:
+        asks = {"--get", "--get-all", "--list", "-l"} & set(rest) or words[0] in ("get", "list") or (
+            len(words) == 1 and not any(a.startswith("--unset") for a in rest))
+        found += [] if asks else [HOOKS_OFF]
+    return found
+
+
 # ---- 替使用者送出關鍵字 ----
 
 # 會送出訊息、開新對話、排程的工具（和 settings.json 的名單一樣）
@@ -518,7 +635,7 @@ class Answer:
     reason: str = ""
     promise: dict[str, str] = field(default_factory=dict)     # 使用者同意以後，哪些檔案算同意過（""：改完的內容都算）
     detail: str = ""                         # 套件增減的清單，接在說明後面
-    extra: bool = False                      # 只是因為讀憑證才問：其他規則要擋的，照樣擋
+    extra: bool = False                      # 只是因為讀憑證、救不回來的動作才問：其他規則要擋的，照樣擋
 
 
 def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: set[str], restoring: bool) -> Answer:
@@ -526,10 +643,12 @@ def decide_command(cmd: str, shell: str, cwd: Path, project: Path, protected: se
     answer = decide_parts(cmd, shell, cwd, project, protected, restoring)
     if answer.level == "deny":
         return answer
-    why = ["合併由你決定"] * merges_pr(cmd, shell) + [answer.reason] * (answer.level == "ask")
+    why = [MERGE] * merges_pr(cmd, shell) + [answer.reason] * (answer.level == "ask")
+    more = [reason for reason in outward(cmd, shell) if reason not in why]
     if why and judge_text(cmd, shell, cwd, tests_scope(project)) >= ASK:
         why.append("可能會改到測試")         # 兩道都問時只跳一個視窗，不確定顯示哪一邊的說明
-    extra = not why and reads_secret(cmd, shell)
+    extra = not why and (bool(more) or reads_secret(cmd, shell))
+    why = more + why
     if not why and not extra:
         return answer
     text = explain_command(cmd, shell, cwd, project, protected, why)       # 到這裡已經決定要問人，才產生說明

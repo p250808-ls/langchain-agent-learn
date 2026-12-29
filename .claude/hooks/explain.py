@@ -503,7 +503,8 @@ def do_gh(name: str, args: list[str], spot: Spot) -> None:
     if words[:1] == ["api"]:
         sends = {"-f", "-F", "--field", "--raw-field", "--input"} & given
         method = "".join(pick(options, "-X --method")).upper() or ("POST" if sends else "GET")
-        changes = method != "GET" and (sub != "api graphql" or "mutation" in " ".join(args) or "--input" in given)
+        changes = method != "GET" and (sub != "api graphql" or "--input" in given
+                                       or re.search("mutation|query=@", " ".join(args)))
         merges = re.search(r"/merges?$", sub) or (changes and "mergePullRequest" in " ".join(args))
         return spot.say("合併 PR" if merges else "改 GitHub", SITE, f"{method} {sub[4:]}") if changes else spot.look(
             "gh api")
