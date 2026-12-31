@@ -138,6 +138,7 @@ def expecting(cases: list) -> list[tuple]:
     "uv add fonttools",
     "npm install left-pad",
     "echo x > biome.json",
+    "echo x > tools/eslint.checks.mjs",
     "echo x > stryker.config.mjs",
     "rm {CLAUDE,README}.md",
     "D=.; rm $D/CLAUDE.md",
@@ -195,7 +196,7 @@ def test_用編輯工具改關卡檔案_問人(project):
 # ---- 二、保護清單 ----
 
 @pytest.mark.parametrize("name", ["package.json", ".gitignore", "biome.json", "biome.jsonc", "stryker.config.mjs",
-                                  "stryker.conf.json", "stryker.config.json"])
+                                  "stryker.conf.json", "stryker.config.json", "tools/eslint.checks.mjs"])
 def test_新加入保護的檔案_用編輯工具改要問人(project, name):
     answer, _ = project.edit(name)
     assert answer == "問人"

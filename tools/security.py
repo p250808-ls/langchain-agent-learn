@@ -2,7 +2,7 @@
 
 用法（CI 先執行各個工具、把結果存成 JSON，再交給這支程式）：
     python tools/security.py --out security.json
-        [--gitleaks gitleaks.json] [--env] [--bandit bandit.json] [--semgrep semgrep.json]
+        [--gitleaks gitleaks.json] [--env] [--bandit bandit.json] [--eslint eslint.json]
         [--npm-audit npm-audit.json]
         [--pip-audit 課程套件=a.json --pip-audit 開發套件=b.json] [--zizmor zizmor.json] [--site]
 
@@ -27,7 +27,8 @@ PASSED, FAILED, INCOMPLETE, NOT_STARTED = "passed", "failed", "incomplete", "not
 MARK = {PASSED: "✅", FAILED: "❌", INCOMPLETE: "❌", NOT_STARTED: "⏸️"}
 ENV_FILE = re.compile(r"(^|/)\.env(\.[^/]+)?$")
 ENV_EXAMPLES = re.compile(r"\.(example|sample|template)$")
-WEB_FILES = ("*.html", "*.htm", "*.js", "*.mjs", "*.cjs")    # Semgrep 一定要檢查到的檔案
+SCRIPT_FILES = ("*.js", "*.mjs", "*.cjs")    # ESLint 一定要檢查到的檔案
+WIDE_OFF = re.compile(r"/\*\s*eslint(-disable)?(\s|\*|$)")    # 不是只排除一行的 ESLint 註解
 
 
 def load(path: str):
@@ -121,32 +122,69 @@ def bandit(path: str) -> dict:
     return check(name, tool, PASSED, f"檢查了 {max(files, 0)} 個檔案，沒有中度以上的問題")
 
 
-def semgrep(path: str) -> dict:
-    name, tool = "網頁與 JavaScript 寫法", "Semgrep 社群版"
+def web_code(path: str) -> dict:
+    """會讓別人的程式混進網頁的寫法。寫在 HTML 裡的程式由 specs/資安.feature 檢查。"""
+    name, tool = "JavaScript 寫法", "ESLint"
     data = load(path)
-    if not isinstance(data, dict) or "results" not in data:
+    if not isinstance(data, list):
         return incomplete(name, tool)
-    if data.get("errors"):
-        return check(name, tool, INCOMPLETE, f"**Semgrep 有 {len(data['errors'])} 個錯誤**，檢查不完整，算沒通過")
-    findings = [{
-        "where": f"`{r.get('path', '?')}` 第 {r.get('start', {}).get('line', '?')} 行",
-        "what": f"{r.get('check_id', '')}：{r.get('extra', {}).get('message', '')}",
-        "risk": "網頁可能被塞進別人的程式（例如偷看進度或冒充網站）",
-        "fix": "請 AI 說明並修正；是誤報的話由你決定，只排除那一行並寫原因",
-    } for r in data["results"]]
-    # Semgrep 不會說它跳過了哪些檔案，所以拿 git 裡的網頁檔逐一比對；少一個就算沒跑完
-    web = git_lines("ls-files", *WEB_FILES)
-    if web is None:
-        return check(name, tool, INCOMPLETE, "**拿不到網頁檔的清單**：不知道有沒有漏掉，算沒通過", findings)
-    scanned = {p.replace("\\", "/").removeprefix("./") for p in data.get("paths", {}).get("scanned", [])}
-    missed = [p for p in web if p not in scanned]
+    try:
+        findings, notes, checked, unread = eslint_results(data)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return incomplete(name, tool)
+    if unread:
+        files = "、".join(f"`{p}`" for p in sorted(unread))
+        return check(name, tool, INCOMPLETE, f"**有 {len(unread)} 個檔案 ESLint 讀不懂**：{files}，算沒通過",
+                     findings, notes)
+    # ESLint 不會說它跳過了哪些檔案，所以拿 git 裡的程式檔逐一比對；少一個就算沒跑完
+    scripts = git_lines("ls-files", *SCRIPT_FILES)
+    if scripts is None:
+        return check(name, tool, INCOMPLETE, "**拿不到 JavaScript 檔的清單**：不知道有沒有漏掉，算沒通過",
+                     findings, notes)
+    missed = [p for p in scripts if p not in checked]
     if missed:
         files = "、".join(f"`{p}`" for p in missed)
-        return check(name, tool, INCOMPLETE, f"**有 {len(missed)} 個網頁檔沒檢查到**：{files}，算沒通過", findings)
+        return check(name, tool, INCOMPLETE, f"**有 {len(missed)} 個 JavaScript 檔沒檢查到**：{files}，算沒通過",
+                     findings, notes)
     if findings:
-        return check(name, tool, FAILED, f"發現 {len(findings)} 個警告等級以上的問題", findings)
-    return check(name, tool, PASSED,
-                 f"檢查了 {len(scanned)} 個檔案，其中網頁和 JavaScript {len(web)} 個，沒有警告等級以上的問題")
+        return check(name, tool, FAILED, f"發現 {len(findings)} 個危險寫法", findings, notes)
+    summary = f"檢查了 {len(scripts)} 個 JavaScript 檔，沒有危險寫法"
+    if notes:
+        summary += f"；有 {len(notes)} 個地方寫了原因、不檢查，列在下面"
+    return check(name, tool, PASSED, summary, notes=notes)
+
+
+def eslint_results(data: list[dict]) -> tuple[list[dict], list[dict], set[str], set[str]]:
+    """回傳（危險寫法, 寫了原因而不檢查的, 檢查過的檔案, 讀不懂的檔案）。路徑換成從專案算起。"""
+    findings, notes, checked, unread = [], [], set(), set()
+
+    def row(line: int | str, what: str, fix: str) -> dict:
+        return {"where": f"`{file}` 第 {line} 行", "what": what,
+                "risk": "網頁可能被塞進別人的程式（例如偷看進度或冒充網站）", "fix": fix}
+
+    for result in data:
+        path = Path(result["filePath"])
+        file = (path.resolve().relative_to(Path.cwd().resolve()) if path.is_absolute() else path).as_posix()
+        checked.add(file)
+        if any(m.get("fatal") for m in result["messages"]):
+            unread.add(file)
+            continue
+        findings += [row(m.get("line", "?"), f"{m.get('ruleId') or 'ESLint'}：{short(m['message'])}",
+                         "請 AI 說明並修正；是誤報的話由你決定，只排除那一行並寫原因") for m in result["messages"]]
+        for m in result.get("suppressedMessages", []):
+            reason = "；".join(s["justification"] for s in m["suppressions"] if s.get("justification"))
+            if reason:
+                notes.append(row(m.get("line", "?"), f"{m['ruleId']}：這一行不檢查，原因：{short(reason)}",
+                                 "確認這是你同意過的"))
+            else:
+                findings.append(row(m.get("line", "?"), f"{m['ruleId']}：這一行關掉了檢查，卻沒有寫原因",
+                                    "修正寫法；是誤報的話由你決定，在 -- 後面寫原因"))
+        # 用註解改規則、或一次關掉一整段，都不會留下紀錄，所以一律不接受
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if WIDE_OFF.search(line):
+                findings.append(row(number, "用註解關掉一整段或整個檔案的檢查",
+                                    "只能排除那一行（eslint-disable-next-line）並寫原因"))
+    return findings, notes, checked, unread
 
 
 def short(text: str | None, limit: int = 120) -> str:
@@ -277,29 +315,6 @@ def npm_audit(path: str) -> dict:
     return check(name, tool, PASSED, summary, notes=notes)
 
 
-def semgrep_upgrade(path: str, latest: str, accept_path: str) -> dict:
-    """每週檢查：Semgrep 有新版、而且新版已經沒有暫時接受的漏洞時，擋下並提醒升級。"""
-    name, tool = "Semgrep 有沒有新版已修正", "pip-audit"
-    accept = load_accept(accept_path)
-    data = load(path)
-    if accept is None or not isinstance(data, dict) or "dependencies" not in data or not latest:
-        return incomplete(name, tool)
-    pinned = str(accept.get("semgrep", {}).get("version", ""))
-    if latest == pinned:
-        return check(name, tool, PASSED, f"Semgrep {pinned} 還是最新版，暫時接受的漏洞還沒有修正")
-    ids = {i for e in accept.get("accept", []) if e.get("scope") == "Semgrep 環境" for i in e.get("ids", [])}
-    still = [v.get("id") for d in data["dependencies"] for v in d.get("vulns", [])
-             if {v.get("id", ""), *v.get("aliases", [])} & ids]
-    if still:
-        return check(name, tool, PASSED, f"Semgrep 新版 {latest} 還沒有修正暫時接受的漏洞（{len(still)} 個還在）")
-    return check(name, tool, FAILED, f"**Semgrep 新版 {latest} 已經修正暫時接受的漏洞，請升級**", [{
-        "where": "`security-accept.toml` 的 `[semgrep] version`",
-        "what": f"目前固定在 {pinned}，新版 {latest} 已經沒有這些漏洞",
-        "risk": "繼續用舊版，漏洞就一直在",
-        "fix": f"請 AI 把版本改成 {latest}、刪掉已經不需要的暫時接受項目（改這個檔案會先問你）",
-    }])
-
-
 def zizmor_where(finding: dict) -> str:
     """zizmor 的位置欄位版本間會變，盡量找出檔名和行數，找不到就寫 ?。"""
     for loc in finding.get("locations", []):
@@ -368,14 +383,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gitleaks")
     ap.add_argument("--env", action="store_true")
     ap.add_argument("--bandit")
-    ap.add_argument("--semgrep")
+    ap.add_argument("--eslint")
     ap.add_argument("--pip-audit", action="append", default=[], metavar="名稱=結果.json")
     ap.add_argument("--npm-audit")
     ap.add_argument("--zizmor")
     ap.add_argument("--site", action="store_true")
     ap.add_argument("--accept", help="暫時接受清單（security-accept.toml）")
-    ap.add_argument("--semgrep-latest", help="Semgrep 最新版環境的 pip-audit 結果（每週檢查用）")
-    ap.add_argument("--semgrep-latest-version")
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):     # Windows 導出輸出時預設不是 UTF-8，印不出 ✅、❌
         sys.stdout.reconfigure(encoding="utf-8")
@@ -386,15 +399,12 @@ def main(argv: list[str] | None = None) -> int:
         checks.append(env_committed())
     if args.bandit:
         checks.append(bandit(args.bandit))
-    if args.semgrep:
-        checks.append(semgrep(args.semgrep))
+    if args.eslint:
+        checks.append(web_code(args.eslint))
     if args.pip_audit:
         checks.append(pip_audit(args.pip_audit, args.accept))
     if args.npm_audit:
         checks.append(npm_audit(args.npm_audit))
-    if args.semgrep_latest:
-        checks.append(semgrep_upgrade(args.semgrep_latest, args.semgrep_latest_version or "",
-                                      args.accept or "security-accept.toml"))
     if args.zizmor:
         checks.append(zizmor(args.zizmor))
     if args.site:

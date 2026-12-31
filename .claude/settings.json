@@ -19,6 +19,7 @@
       "Edit(/docs/題庫.json)",
       "Edit(/.githooks/**)",
       "Edit(/tools/security.py)",
+      "Edit(/tools/eslint.checks.mjs)",
       "Edit(/security-accept.toml)",
       "Edit(**/.gitleaks.toml)",
       "Edit(**/.gitleaksignore)",
