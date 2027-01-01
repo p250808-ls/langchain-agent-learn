@@ -84,8 +84,8 @@ from shared import (
 SPEC = re.compile(r"(\.feature$|(^|/)ux/.+\.json$|(^|/)docs/(ux設計\.md$|網站規格\.md$|ux/|題庫\.json$))")
 TEST_CONFIG = r"\.coveragerc|\.?pytest\.(ini|toml)|\.?ruff\.toml|setup\.cfg|tox\.ini|conftest\.py"
 # 資安檢查的設定檔：提交前的檢查、整理結果的程式、各工具的排除設定
-SECURITY_CONFIG = (r"\.githooks/|tools/security\.py$|security-accept\.toml$|\.gitleaks\.toml$|\.gitleaksignore$|"
-                   r"\.semgrepignore$|zizmor\.ya?ml$")
+SECURITY_CONFIG = (r"\.githooks/|tools/(security\.py|eslint\.checks\.mjs)$|security-accept\.toml$|\.gitleaks\.toml$|"
+                   r"\.gitleaksignore$|\.semgrepignore$|zizmor\.ya?ml$")
 # 套件清單和鎖定檔、JavaScript 檢查（Biome、StrykerJS）的設定、哪些檔案不提交
 PACKAGE_CONFIG = (r"package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc|uv\.lock|\.gitignore|"
                   r"biome\.jsonc?|\.?stryker\.(conf|config)\.(json|js|mjs|cjs)")
@@ -100,7 +100,7 @@ RECORD = re.compile(r"(^|/)(\.claude/(guard|test-lock)|claude-guard)(/|$)")
 MENTION = re.compile(
     r"\.feature|(^|[^a-z0-9])ux/|\.github|\.claude|pyproject\.toml|report\.py|spec_mutation\.py|eol_check\.py|"
     r"guard\.py|test_lock\.py|claude-guard|settings(\.local)?\.json|claude\.md|"
-    r"ux設計|網站規格|題庫\.json|\.githooks|security\.py|security-accept|\.gitleaks|\.semgrepignore|zizmor\.ya?ml|"
+    r"ux設計|網站規格|題庫\.json|\.githooks|security\.py|eslint\.checks|security-accept|\.gitleaks|\.semgrepignore|zizmor\.ya?ml|"
     + TEST_CONFIG + "|" + PACKAGE_CONFIG
 )
 

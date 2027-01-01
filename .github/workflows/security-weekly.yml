@@ -37,18 +37,12 @@ jobs:
           "$RUNNER_TEMP/gitleaks" git . --redact --no-banner --log-opts="--all" \
             --report-format json --report-path "$RUNNER_TEMP/gitleaks.json"
 
-      - name: 套件漏洞（pip-audit：課程套件、開發套件、Semgrep 環境、Semgrep 最新版）
-        id: audit
+      - name: 套件漏洞（pip-audit：課程套件、開發套件）
         continue-on-error: true
         run: |
-          version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('security-accept.toml','rb'))['semgrep']['version'])")
-          latest=$(curl -sSf https://pypi.org/pypi/semgrep/json | uv run --no-project python -c "import json,sys; print(json.load(sys.stdin)['info']['version'])")
-          echo "semgrep_latest=$latest" >> "$GITHUB_OUTPUT"
           uv pip compile requirements.txt --python-version 3.12 --quiet -o "$RUNNER_TEMP/course.txt"
           uv export --all-groups --no-hashes --no-emit-project --format requirements-txt --quiet -o "$RUNNER_TEMP/dev.txt"
-          echo "semgrep==$version" | uv pip compile - --python-version 3.12 --quiet -o "$RUNNER_TEMP/semgrep-env.txt"
-          echo "semgrep==$latest" | uv pip compile - --python-version 3.12 --quiet -o "$RUNNER_TEMP/semgrep-latest.txt"
-          for name in course dev semgrep-env semgrep-latest; do
+          for name in course dev; do
             uv run --only-group security pip-audit -r "$RUNNER_TEMP/$name.txt" --no-deps --disable-pip \
               -f json -o "$RUNNER_TEMP/pip-audit-$name.json" || true
           done
@@ -57,16 +51,12 @@ jobs:
         continue-on-error: true
         run: npm audit --package-lock-only --json > "$RUNNER_TEMP/npm-audit.json"
 
-      # 過了暫時接受的期限會自動擋下；Semgrep 新版已修正時也擋下，提醒升級（沒通過時 GitHub 會寄信）
+      # 過了暫時接受的期限會自動擋下（沒通過時 GitHub 會寄信）
       - name: 整理結果（白話、不印出金鑰）；有問題或沒跑完就擋下
-        env:
-          LATEST: ${{ steps.audit.outputs.semgrep_latest }}
         run: >
           uv run --no-project python tools/security.py --out security.json
           --gitleaks "$RUNNER_TEMP/gitleaks.json" --env
           --pip-audit "課程套件=$RUNNER_TEMP/pip-audit-course.json"
-          --pip-audit "開發套件=$RUNNER_TEMP/pip-audit-dev.json"
-          --pip-audit "Semgrep 環境=$RUNNER_TEMP/pip-audit-semgrep-env.json" --accept security-accept.toml
+          --pip-audit "開發套件=$RUNNER_TEMP/pip-audit-dev.json" --accept security-accept.toml
           --npm-audit "$RUNNER_TEMP/npm-audit.json"
-          --semgrep-latest "$RUNNER_TEMP/pip-audit-semgrep-latest.json" --semgrep-latest-version "$LATEST"
           | tee -a "$GITHUB_STEP_SUMMARY"

@@ -20,7 +20,7 @@ security = [
     "pip-audit>=2.7",       # 找套件的已知漏洞
     "zizmor>=1.5",          # 檢查 .github/workflows/ 的自動化設定
 ]
-# Semgrep 不放在這裡：用獨立環境（uvx）執行，版本固定在 security-accept.toml
+# ESLint 不放在這裡：它是 JavaScript 工具，版本固定在 package.json
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

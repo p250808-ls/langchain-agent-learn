@@ -41,8 +41,8 @@ from pathlib import Path
 # ---- 哪些檔案是規格或關卡：和守門員（.claude/hooks/guard.py）一模一樣，路徑先轉小寫、反斜線換成 / ----
 SPEC = re.compile(r"(\.feature$|(^|/)ux/.+\.json$|(^|/)docs/(ux設計\.md$|網站規格\.md$|ux/|題庫\.json$))")
 TEST_CONFIG = r"\.coveragerc|\.?pytest\.(ini|toml)|\.?ruff\.toml|setup\.cfg|tox\.ini|conftest\.py"
-SECURITY_CONFIG = (r"\.githooks/|tools/security\.py$|security-accept\.toml$|\.gitleaks\.toml$|\.gitleaksignore$|"
-                   r"\.semgrepignore$|zizmor\.ya?ml$")
+SECURITY_CONFIG = (r"\.githooks/|tools/(security\.py|eslint\.checks\.mjs)$|security-accept\.toml$|\.gitleaks\.toml$|"
+                   r"\.gitleaksignore$|\.semgrepignore$|zizmor\.ya?ml$")
 PACKAGE_CONFIG = (r"package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc|uv\.lock|\.gitignore|"
                   r"biome\.jsonc?|\.?stryker\.(conf|config)\.(json|js|mjs|cjs)")
 GATES = re.compile(

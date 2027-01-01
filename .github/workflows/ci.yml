@@ -51,38 +51,8 @@ jobs:
           path: examples.txt
           if-no-files-found: ignore
 
-  semgrep:
-    name: 網頁寫法檢查（Semgrep）
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read                # 只給讀取權限；這個工作沒有任何 token 或 Secrets
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-
-      # Semgrep 不在專案的開發套件裡：用 uvx 開獨立環境執行，版本固定在 security-accept.toml
-      - name: 網頁與 JavaScript 寫法（Semgrep 社群版）
-        continue-on-error: true       # 有沒有跑完、有沒有問題，由「資安檢查」工作的 tools/security.py 判斷
-        run: |
-          version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('security-accept.toml','rb'))['semgrep']['version'])")
-          uvx --from "semgrep==$version" semgrep scan --config p/javascript --config p/xss \
-            --config r/html.security --config r/javascript.browser.security \
-            --severity ERROR --severity WARNING --metrics off --json --output semgrep.json .
-
-      - name: 保存結果給資安檢查
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: semgrep
-          path: semgrep.json
-          if-no-files-found: ignore
-
   security:
     name: 資安檢查
-    needs: [semgrep]
-    if: always()                    # Semgrep 沒跑完也要整理結果，會寫「沒跑完」並擋下
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -110,21 +80,25 @@ jobs:
           uv run --only-group security bandit -r . -x ./.venv,./mutants,./spec-mutants
           -f json -o "$RUNNER_TEMP/bandit.json"
 
-      - name: 拿 Semgrep 的結果
-        continue-on-error: true       # 拿不到時 tools/security.py 會寫「Semgrep 沒有跑完」並擋下
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          name: semgrep
-          path: ${{ runner.temp }}
+          node-version: 22
+          package-manager-cache: false
 
-      - name: 套件漏洞（pip-audit：課程套件、開發套件、Semgrep 環境）
+      # 有沒有跑完、有沒有問題，由 tools/security.py 判斷；中途出錯就沒有結果檔，會寫「沒跑完」並擋下
+      - name: JavaScript 寫法（ESLint，只看資安）
         continue-on-error: true
         run: |
-          version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('security-accept.toml','rb'))['semgrep']['version'])")
+          npm ci --ignore-scripts
+          node node_modules/eslint/bin/eslint.js --config tools/eslint.checks.mjs \
+            --format json --output-file "$RUNNER_TEMP/eslint.json" .
+
+      - name: 套件漏洞（pip-audit：課程套件、開發套件）
+        continue-on-error: true
+        run: |
           uv pip compile requirements.txt --python-version 3.12 --quiet -o "$RUNNER_TEMP/course.txt"
           uv export --all-groups --no-hashes --no-emit-project --format requirements-txt --quiet -o "$RUNNER_TEMP/dev.txt"
-          echo "semgrep==$version" | uv pip compile - --python-version 3.12 --quiet -o "$RUNNER_TEMP/semgrep-env.txt"
-          for name in course dev semgrep-env; do
+          for name in course dev; do
             uv run --only-group security pip-audit -r "$RUNNER_TEMP/$name.txt" --no-deps --disable-pip \
               -f json -o "$RUNNER_TEMP/pip-audit-$name.json" || true
           done
@@ -148,10 +122,9 @@ jobs:
         run: >
           uv run --no-project python tools/security.py --out security.json
           --gitleaks "$RUNNER_TEMP/gitleaks.json" --env
-          --bandit "$RUNNER_TEMP/bandit.json" --semgrep "$RUNNER_TEMP/semgrep.json"
+          --bandit "$RUNNER_TEMP/bandit.json" --eslint "$RUNNER_TEMP/eslint.json"
           --pip-audit "課程套件=$RUNNER_TEMP/pip-audit-course.json"
-          --pip-audit "開發套件=$RUNNER_TEMP/pip-audit-dev.json"
-          --pip-audit "Semgrep 環境=$RUNNER_TEMP/pip-audit-semgrep-env.json" --accept security-accept.toml
+          --pip-audit "開發套件=$RUNNER_TEMP/pip-audit-dev.json" --accept security-accept.toml
           --npm-audit "$RUNNER_TEMP/npm-audit.json"
           --zizmor "$RUNNER_TEMP/zizmor.json" --site | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -175,7 +148,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    needs: [examples, semgrep, security]
+    needs: [examples, security]
     if: always()                    # 另外兩個工作沒過也要產生報表，報表會寫出原因並擋下
     runs-on: ${{ matrix.os }}
     permissions:
